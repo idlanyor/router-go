@@ -1,6 +1,6 @@
 # Rencana cutover Bun ke gateway Go
 
-**Status: belum dieksekusi.** Jalankan hanya setelah pemilik menentukan waktunya.
+**Status: selesai dijalankan 8 Desember 2026.** Produksi dilayani Go native dan Go memegang refresh token. Rollback sekarang memakai jalur B. Refresh pertama ke provider asli belum terverifikasi.
 
 Nginx tidak perlu diubah. `router.irengcloud.com` sudah menuju `irengrouter-go.service` di `127.0.0.1:20132`. Cutover berarti mengubah layanan itu dari mode proxy ke mode native lewat sebuah *drop-in* systemd.
 
@@ -11,7 +11,7 @@ Putuskan dulu apakah daftar ini bisa diterima.
 | Hal | Dampak |
 | --- | --- |
 | Claude untuk klien selain Claude Code (termasuk bot) | HTTP `429`, kecuali `IR_CLAUDE_API_KEY` diisi |
-| `/v1/responses/compact` | Belum ada. Pemadatan konteks Codex CLI lewat router akan gagal |
+| `/v1/responses/compact` untuk Codex | Backend Codex menjawab `404`. Pemadatan lewat `/v1/responses` (`compaction_trigger`) berjalan |
 | `/v1/images`, `/v1/audio`, `/v1/search`, `/v1/web/fetch`, `/v1/models/{kind}`, `/v1beta` | Belum ada |
 | Dashboard: tambah/ubah custom provider, CLI tools, tunnel, translator, proxy pool, media, pricing | Belum berfungsi |
 | Pengaturan selain combo dan token saver (termasuk ganti password) | Ditolak dengan HTTP `400` |

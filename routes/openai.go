@@ -3,6 +3,7 @@ package routes
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -55,6 +56,8 @@ func (gateway Gateway) Register(router *routing.Router) {
 	for _, path := range []string{"/chat/completions", "/responses", "/embeddings"} {
 		router.Handle("POST /v1"+path, gateway.forward(client, rotation, path, false))
 	}
+	// Compaction is routed like Responses; only providers with the endpoint receive it as such.
+	router.Handle("POST "+compactPath, gateway.forward(client, rotation, "/responses", false))
 	router.Handle("POST /v1/messages", gateway.forward(client, rotation, "/messages", true))
 }
 
@@ -105,7 +108,7 @@ func (gateway Gateway) forward(client *http.Client, rotation *comboRotation, pat
 		started := time.Now()
 		entry := database.UsageEntry{
 			Timestamp: started.UTC().Format(usageTimestamp), Provider: cmp.Or(routes[0].provider, provider), Model: routes[0].model,
-			Endpoint: "/v1" + path, ClientIP: sourceIP(r, gateway.TrustedProxies),
+			Endpoint: r.URL.Path, ClientIP: sourceIP(r, gateway.TrustedProxies),
 			APIKeyID: key.ID, APIKeyName: key.Name, Status: "failed",
 		}
 		defer func() {
@@ -259,6 +262,15 @@ func callModelRoutes(client *http.Client, r *http.Request, routes []modelRoute, 
 			upstreamAnthropic = true
 		}
 		upstreamBody = tokensaver.Apply(upstreamBody, strings.TrimPrefix(upstreamPath, "/"), savers)
+		if r.URL.Path == compactPath && upstreamPath == "/responses" {
+			upstreamPath += "/compact"
+			if route.provider == "codex" {
+				var err error
+				if upstreamBody, err = codexCompactRequest(upstreamBody); err != nil {
+					return nil, servedRoute{}, err
+				}
+			}
+		}
 		entry.Provider = cmp.Or(route.provider, entry.Provider)
 		entry.Model = route.model
 		for j, candidate := range route.accounts {
@@ -276,6 +288,11 @@ func callModelRoutes(client *http.Client, r *http.Request, routes []modelRoute, 
 				}
 			}
 			response, err := callUpstream(client, upstreamRequest, candidate.Upstream, upstreamPath, upstreamBody, upstreamAnthropic, codexLite, credentials)
+			if err == nil && candidate.accountID != "" {
+				if healthErr := database.RecordAccountStatus(context.WithoutCancel(r.Context()), candidate.accountID, response.StatusCode); healthErr != nil {
+					slog.WarnContext(r.Context(), "Could not record account status", "error", healthErr)
+				}
+			}
 			if err == nil && route.provider == "claude" && candidate.oauth != nil &&
 				(response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
 				// Refresh ownership is checked inside oauthAccess. Keep the original response if refresh fails.
@@ -422,6 +439,9 @@ func streamBody(w http.ResponseWriter, body io.Reader) error {
 }
 
 func gatewayKey(w http.ResponseWriter, r *http.Request, anthropic bool) (database.Key, bool) {
+	if r.Context().Value(dashboardKeyContext{}) != nil {
+		return database.Key{Name: "Dashboard test", IsActive: true, EndpointScope: "all"}, true
+	}
 	token := r.Header.Get("X-API-Key")
 	if scheme, value, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
 		token = strings.TrimSpace(value)

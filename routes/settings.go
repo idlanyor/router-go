@@ -48,8 +48,13 @@ func settingsResponse(r *web.Request, password string) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	visibility, err := database.QuotaVisibility(r.Context())
+	if err != nil {
+		return web.Fail(err)
+	}
 	return web.JSON(map[string]any{
-		"rtkEnabled": savers.RTKEnabled, "cavemanEnabled": savers.CavemanEnabled, "cavemanLevel": savers.CavemanLevel,
+		"quotaVisibility": visibility,
+		"rtkEnabled":      savers.RTKEnabled, "cavemanEnabled": savers.CavemanEnabled, "cavemanLevel": savers.CavemanLevel,
 		"ponytailEnabled": savers.PonytailEnabled, "ponytailLevel": savers.PonytailLevel,
 		"requireLogin": true, "requireApiKey": true, "hasPassword": configured,
 		"comboStrategy": combos.Strategy, "comboStickyRoundRobinLimit": combos.StickyLimit,

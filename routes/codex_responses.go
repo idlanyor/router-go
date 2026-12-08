@@ -235,3 +235,20 @@ func shapeCodexResponse(response *http.Response, stream bool) error {
 	response.Body = io.NopCloser(bytes.NewReader(data))
 	return nil
 }
+
+const compactPath = "/v1/responses/compact"
+
+// codexCompactRequest keeps what the compaction endpoint takes. It answers with one
+// JSON object, so it has no stream, store, or tool selection options.
+func codexCompactRequest(body []byte) ([]byte, error) {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(body, &request); err != nil {
+		return nil, err
+	}
+	for field, value := range request {
+		if !slices.Contains([]string{"model", "input", "instructions", "tools", "parallel_tool_calls", "reasoning", "text", "prompt_cache_key"}, field) || string(value) == "null" {
+			delete(request, field)
+		}
+	}
+	return json.Marshal(request)
+}

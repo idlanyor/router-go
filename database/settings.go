@@ -74,7 +74,7 @@ func ReadSaverSettings(ctx context.Context) (SaverSettings, error) {
 
 // SupportsSetting reports whether the gateway can apply the named dashboard setting.
 func SupportsSetting(key string) bool {
-	return slices.Contains(comboSettingKeys, key) || slices.Contains(saverSettingKeys, key)
+	return key == quotaVisibilityKey || slices.Contains(comboSettingKeys, key) || slices.Contains(saverSettingKeys, key)
 }
 
 // UpdateSettings saves all of the given settings, or none of them if any is invalid.
@@ -82,6 +82,16 @@ func UpdateSettings(ctx context.Context, updates map[string]json.RawMessage) err
 	return db.Transaction(ctx, func(ctx context.Context) error {
 		combos := map[string]json.RawMessage{}
 		for key, value := range updates {
+			if key == quotaVisibilityKey {
+				var visibility map[string]any
+				if json.Unmarshal(value, &visibility) != nil || visibility == nil {
+					return ErrInvalidSetting
+				}
+				if err := saveSetting(ctx, key, string(value)); err != nil {
+					return err
+				}
+				continue
+			}
 			if !slices.Contains(saverSettingKeys, key) {
 				combos[key] = value
 				continue
@@ -110,6 +120,11 @@ func importSaverSettings(ctx context.Context, source *sql.Tx) error {
 			return err
 		}
 	}
+	if value, ok := snapshot[quotaVisibilityKey]; ok {
+		if err := saveSetting(ctx, quotaVisibilityKey, string(value)); err != nil {
+			return err
+		}
+	}
 	// A value the snapshot does not set, or one that is unusable, falls back to the default.
 	for _, key := range saverSettingKeys {
 		if _, err := db.Exec(ctx, "DELETE FROM gateway_settings WHERE key = ?", key); err != nil {
@@ -123,4 +138,15 @@ func importSaverSettings(ctx context.Context, source *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// quotaVisibilityKey remembers which quota rows the dashboard hides.
+const quotaVisibilityKey = "quotaVisibility"
+
+func QuotaVisibility(ctx context.Context) (json.RawMessage, error) {
+	value, err := db.SelectOne[string](ctx, "SELECT value FROM gateway_settings WHERE key = ?", quotaVisibilityKey)
+	if db.IsNotFound(err) {
+		return json.RawMessage("{}"), nil
+	}
+	return json.RawMessage(value), err
 }

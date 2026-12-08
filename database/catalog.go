@@ -30,6 +30,9 @@ type Connection struct {
 	Priority             int            `json:"priority"`
 	IsActive             bool           `json:"isActive"`
 	ProviderSpecificData map[string]any `json:"providerSpecificData,omitempty"`
+	TestStatus           string         `json:"testStatus,omitempty" db:"-"`
+	ErrorCode            int            `json:"errorCode,omitempty" db:"-"`
+	LastErrorAt          string         `json:"lastErrorAt,omitempty" db:"-"`
 }
 
 type Node struct {
@@ -73,7 +76,7 @@ func ListConnections(ctx context.Context, oauthProviders []string) ([]Connection
 		}
 		connections = append(connections, accounts...)
 	}
-	return connections, nil
+	return connections, addHealth(ctx, connections)
 }
 
 func ListNodes(ctx context.Context) ([]Node, error) {

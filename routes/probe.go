@@ -81,7 +81,7 @@ func (p *prober) model(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), dashboardKeyContext{}, true), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), dashboardKeyContext{}, "Dashboard test"), 45*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(string(encoded)))
 	if err != nil {

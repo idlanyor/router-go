@@ -439,8 +439,8 @@ func streamBody(w http.ResponseWriter, body io.Reader) error {
 }
 
 func gatewayKey(w http.ResponseWriter, r *http.Request, anthropic bool) (database.Key, bool) {
-	if r.Context().Value(dashboardKeyContext{}) != nil {
-		return database.Key{Name: "Dashboard test", IsActive: true, EndpointScope: "all"}, true
+	if name, ok := r.Context().Value(dashboardKeyContext{}).(string); ok {
+		return database.Key{Name: name, IsActive: true, EndpointScope: "all"}, true
 	}
 	token := r.Header.Get("X-API-Key")
 	if scheme, value, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {

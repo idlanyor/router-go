@@ -28,7 +28,7 @@ func Options(env *config.Env) (laravel.Options, error) {
 		return laravel.Options{}, fmt.Errorf("IR_DATABASE_URL must use SQLite")
 	}
 	password := env.String("IR_DASHBOARD_PASSWORD", "")
-	distPath := env.String("IR_WEB_DIST", "../web/dist")
+	distPath := env.String("IR_WEB_DIST", "web/dist")
 	legacyPort := env.Int("IR_LEGACY_PORT", 0)
 	listenPort := env.Int("SERVER_PORT", 20132)
 	if legacyPort < 0 || legacyPort > 65535 || legacyPort != 0 && legacyPort == listenPort {
@@ -96,6 +96,15 @@ func Options(env *config.Env) (laravel.Options, error) {
 			gateway.Models = append(gateway.Models, name)
 		}
 	}
+	sharedCloudflareToken := strings.TrimSpace(env.String("CF_APITOKEN", ""))
+	cloudflare := routes.CloudflareConfig{
+		DNSToken:     cmp.Or(strings.TrimSpace(env.String("IR_CLOUDFLARE_DNS_API_TOKEN", "")), sharedCloudflareToken),
+		AccountID:    cmp.Or(strings.TrimSpace(env.String("IR_CLOUDFLARE_ACCOUNT_ID", "")), strings.TrimSpace(env.String("CF_ACCID", ""))),
+		GatewayToken: cmp.Or(strings.TrimSpace(env.String("IR_CLOUDFLARE_AI_GATEWAY_API_TOKEN", "")), sharedCloudflareToken),
+		WorkersToken: cmp.Or(strings.TrimSpace(env.String("IR_CLOUDFLARE_WORKERS_AI_API_TOKEN", "")), sharedCloudflareToken),
+		IPv4Only:     env.Bool("IR_CLOUDFLARE_IPV4_ONLY", false),
+	}
+	gateway.WorkersAI = cloudflare.WorkersAIUpstream()
 	if err := env.Err(); err != nil {
 		return laravel.Options{}, err
 	}
@@ -138,6 +147,7 @@ func Options(env *config.Env) (laravel.Options, error) {
 					api := router.JSON()
 					routes.Register(api)
 					routes.RegisterDashboard(api, password, gateway)
+					routes.RegisterCloudflare(api, cloudflare)
 					routes.RegisterUsage(api)
 					gateway.Register(api)
 				}

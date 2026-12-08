@@ -1,6 +1,6 @@
 # IrengRouter Laravel Go
 
-Implementasi awal backend IrengRouter dengan Laravel Go 0.2 dan SQLite. Dashboard memakai hasil build React/Vite dari `../web/dist`. Server berjalan di `127.0.0.1:20132` dan memakai database baru di `gateway/storage/`.
+IrengRouter memakai backend Laravel Go 0.2 dan SQLite serta dashboard React/Vite di `gateway/web/`. Go menyajikan dashboard dari `gateway/web/dist/`. Server berjalan di `127.0.0.1:20132` dan memakai database di `gateway/storage/` secara default.
 
 ## Menjalankan
 
@@ -22,7 +22,20 @@ go run . migrate
 go run .
 ```
 
-Buka `http://127.0.0.1:20132/dashboard` jika dashboard sudah dibangun. Untuk build yang terpisah, jalankan `bun run build --outDir ../gateway/storage/web --emptyOutDir` dari `web/`, lalu atur `IR_WEB_DIST=storage/web` di `.env`. Gunakan halaman **Endpoint** untuk membuat API key dan arahkan klien ke `http://127.0.0.1:20132/v1`.
+Build dashboard dari `gateway/` dengan `cd web && bun install --frozen-lockfile && bun run build`. Buka `http://127.0.0.1:20132/dashboard` setelah build selesai. Untuk build terpisah, jalankan `bun run build --outDir ../storage/web --emptyOutDir` dari `gateway/web/`, lalu atur `IR_WEB_DIST=storage/web` di `.env`. Gunakan halaman **Endpoint** untuk membuat API key dan arahkan klien ke `http://127.0.0.1:20132/v1`.
+
+## Deploy produksi
+
+Jalankan dari repo `gateway/` di server produksi sebagai pengguna layanan `irengrouter-go.service`.
+
+```sh
+./deploy.py --check
+./deploy.py
+```
+
+`--check` membangun Go dan React/Vite, mencoba migrasi pada salinan SQLite, lalu menguji rilis baru dan binary lama di loopback. `./deploy.py` menjalankan pemeriksaan yang sama, membackup binary, aset, dan database aktif, lalu menghentikan layanan sebentar untuk migrasi dan pemasangan build. Setelah layanan aktif, skrip memeriksa health, status autentikasi dashboard, dan bundle JavaScript melalui loopback serta domain publik. Tahap produksi butuh `sudo -n` untuk mengelola layanan dan memasang binary.
+
+Jika pemeriksaan produksi gagal, skrip mengembalikan binary dan aset lama. Database dikembalikan dari snapshot hanya jika layanan baru belum dicoba dijalankan. Setelah itu, rollback memakai database saat ini agar usage dan token yang sudah berotasi tetap tersimpan. Backup ada di `~/.local/state/irengrouter-deploy/` dengan akses privat.
 
 ## Cakupan saat ini
 
@@ -47,6 +60,23 @@ Buka `http://127.0.0.1:20132/dashboard` jika dashboard sudah dibangun. Untuk bui
 Gateway mengambil source IP dari koneksi langsung. Jika gateway hanya bisa dijangkau dari reverse proxy, isi `IR_TRUSTED_PROXIES` dengan CIDR proxy, misalnya `127.0.0.1/32,::1/128`. Untuk proxy tersebut, gateway membaca `CF-Connecting-IP`, entri pertama `X-Forwarded-For`, lalu `X-Real-IP`. Konfigurasikan proxy agar menulis ulang header tersebut sebelum meneruskan permintaan.
 
 Untuk instalasi gateway Go yang sudah ada, jalankan `go run . migrate` sebelum menjalankan versi ini.
+
+## Manajemen Cloudflare
+
+Buka **Cloudflare** di bagian **Tools** dashboard IrengRouter. Halaman React di `/dashboard/cloudflare` memakai sesi dashboard dan API gateway Go native. Gunakan `CF_APITOKEN` dan `CF_ACCID` di konfigurasi privat gateway. Token bersama perlu izin untuk setiap fitur yang dipakai. Variabel berikut dapat dipakai untuk menentukan token terpisah atau mengganti ID akun.
+
+Untuk service systemd produksi, simpan variabel Cloudflare di `/etc/irengrouter-go.env`. File `.env` di workspace dipakai saat menjalankan gateway dari project, sedangkan `deploy.py` mempertahankan konfigurasi service yang sudah terpasang.
+
+| Variabel | Fungsi dan izin token Cloudflare |
+| --- | --- |
+| `IR_CLOUDFLARE_DNS_API_TOKEN` | Lihat zone dan nameserver, serta buat, ubah, atau hapus record DNS. Batasi token ke zone yang dikelola dengan **Zone Read** dan **DNS Edit**. |
+| `IR_CLOUDFLARE_ACCOUNT_ID` | ID akun Cloudflare untuk AI Gateway dan Workers AI. |
+| `IR_CLOUDFLARE_AI_GATEWAY_API_TOKEN` | Lihat, buat, ubah pengaturan cache, logging, dan rate limit, atau hapus AI Gateway. Gunakan **AI Gateway Edit** pada akun yang dipilih. |
+| `IR_CLOUDFLARE_WORKERS_AI_API_TOKEN` | Cari model Workers AI dan aktifkan model teks atau embedding di IrengRouter. Gunakan token akun dengan izin **Workers AI Read** untuk katalog dan inference. |
+
+Atur `IR_CLOUDFLARE_IPV4_ONLY=true` jika Cloudflare membatasi token ke alamat IPv4. Opsi ini berlaku untuk API manajemen dan inference Workers AI.
+
+Klik **Enable in IrengRouter** pada model yang dipilih. Model teks tersedia dengan prefiks `workers-ai/` dan model embedding memakai `workers-ai-embeddings/`. Prefiks diikuti ID lengkap model dari Cloudflare, misalnya `workers-ai/@cf/meta/llama-3.1-8b-instruct`. Model dapat dikelola kembali dari halaman Providers dan mengikuti scope API key IrengRouter. Token tetap di konfigurasi server dan hanya dikirim ke endpoint akun Cloudflare yang dikonfigurasi. Nyalakan ulang gateway setelah mengganti variabel konfigurasi.
 
 ## Impor data Bun
 

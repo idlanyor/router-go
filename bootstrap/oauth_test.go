@@ -170,11 +170,17 @@ func TestClaudeOAuthRetriesRejectedTokenOnlyWhenOwned(t *testing.T) {
 					fmt.Fprint(w, `{"access_token":"renewed-access","refresh_token":"rotated-refresh","expires_in":3600}`)
 				case "/v1/messages":
 					attempt := messages.Add(1)
-					if r.Header.Get("User-Agent") != "Test Claude client" ||
-						r.Header.Get("X-Claude-Code-Session-Id") != "test-client-session" || r.Header.Get("X-Stainless-Os") != "Linux" ||
-						r.Header.Get("X-Stainless-Package-Version") != "" || r.Header.Get("Cookie") != "" ||
-						r.Header.Get("Anthropic-Beta") != "oauth-2025-04-20,context-management-2025-06-27,interleaved-thinking-2025-05-14,client-beta" {
-						t.Error("upstream did not receive the expected client identity and beta headers")
+					betas := r.Header.Get("Anthropic-Beta")
+					if !strings.HasPrefix(r.Header.Get("User-Agent"), "claude-cli/") ||
+						r.Header.Get("X-App") != "cli" ||
+						r.Header.Get("X-Claude-Code-Session-Id") == "" ||
+						r.Header.Get("X-Stainless-Package-Version") == "" || r.Header.Get("Cookie") != "" ||
+						!strings.Contains(betas, "claude-code-20250219") ||
+						!strings.Contains(betas, "oauth-2025-04-20") ||
+						!strings.Contains(betas, "context-management-2025-06-27") ||
+						!strings.Contains(betas, "interleaved-thinking-2025-05-14") ||
+						!strings.Contains(betas, "client-beta") {
+						t.Error("upstream did not receive the expected Claude Code identity and beta headers")
 					}
 					if attempt == 1 && r.Header.Get("Authorization") == "Bearer rejected-access" {
 						w.WriteHeader(http.StatusUnauthorized)

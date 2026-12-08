@@ -99,12 +99,16 @@ func (gateway Gateway) availableModels(ctx context.Context, fetch bool) ([]liste
 		if len(accounts) == 0 {
 			continue
 		}
+		if accounts[0].APIKey == database.ConfiguredWorkersAIKey &&
+			(gateway.WorkersAI == nil || accounts[0].BaseURL != gateway.WorkersAI.BaseURL.String()) {
+			continue
+		}
 		var enabled []string
 		if err := json.Unmarshal([]byte(accounts[0].EnabledModels), &enabled); err != nil {
 			return nil, err
 		}
 		ids[i] = append(enabled, catalog.extra(node.ID, node.Prefix)...)
-		if len(enabled) == 0 && fetch {
+		if len(enabled) == 0 && fetch && accounts[0].APIKey != database.ConfiguredWorkersAIKey {
 			wait.Go(func() { ids[i] = append(fetchModelIDs(ctx, node.Type, accounts[0]), ids[i]...) })
 		}
 	}

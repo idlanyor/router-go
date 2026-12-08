@@ -1,0 +1,51 @@
+/* Token colours for code blocks, following the dashboard's .dark class. */
+.chat-code {
+  --hl-comment: #6e7781;
+  --hl-keyword: #cf222e;
+  --hl-string: #0a3069;
+  --hl-number: #0550ae;
+  --hl-title: #8250df;
+  --hl-attr: #116329;
+  --hl-builtin: #953800;
+}
+
+.dark .chat-code {
+  --hl-comment: #8b949e;
+  --hl-keyword: #ff7b72;
+  --hl-string: #a5d6ff;
+  --hl-number: #79c0ff;
+  --hl-title: #d2a8ff;
+  --hl-attr: #7ee787;
+  --hl-builtin: #ffa657;
+}
+
+.chat-code .hljs-comment,
+.chat-code .hljs-quote { color: var(--hl-comment); font-style: italic; }
+.chat-code .hljs-keyword,
+.chat-code .hljs-selector-tag,
+.chat-code .hljs-doctag,
+.chat-code .hljs-deletion { color: var(--hl-keyword); }
+.chat-code .hljs-string,
+.chat-code .hljs-regexp { color: var(--hl-string); }
+.chat-code .hljs-number,
+.chat-code .hljs-literal,
+.chat-code .hljs-variable,
+.chat-code .hljs-template-variable,
+.chat-code .hljs-meta,
+.chat-code .hljs-symbol { color: var(--hl-number); }
+.chat-code .hljs-title,
+.chat-code .hljs-section,
+.chat-code .hljs-selector-class,
+.chat-code .hljs-selector-id { color: var(--hl-title); }
+.chat-code .hljs-attr,
+.chat-code .hljs-attribute,
+.chat-code .hljs-name,
+.chat-code .hljs-addition { color: var(--hl-attr); }
+.chat-code .hljs-built_in,
+.chat-code .hljs-type,
+.chat-code .hljs-bullet { color: var(--hl-builtin); }
+
+/* Ligatures would draw "//" or "..." as single glyphs, hiding what was typed. */
+.chat-code pre,
+.chat-code code,
+code.font-mono { font-variant-ligatures: none; }

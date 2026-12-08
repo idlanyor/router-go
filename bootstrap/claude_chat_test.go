@@ -16,6 +16,10 @@ import (
 
 func TestClaudeChatTranslation(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/oauth/profile" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		if err == nil && strings.Contains(string(body), "rate-limit-case") {
 			w.Header().Set("Content-Type", "application/json")
@@ -41,8 +45,13 @@ func TestClaudeChatTranslation(t *testing.T) {
 		if err != nil || json.Unmarshal(body, &translated) != nil ||
 			r.URL.Path != "/v1/messages" || r.URL.Query().Get("beta") != "true" ||
 			r.Header.Get("Authorization") != "Bearer claude-chat-token" || r.Header.Get("X-API-Key") != "" ||
+			r.Header.Get("X-App") != "cli" || !strings.HasPrefix(r.Header.Get("User-Agent"), "claude-cli/") ||
+			!strings.Contains(r.Header.Get("Anthropic-Beta"), "claude-code-20250219") ||
 			translated.Model != "claude-chat-demo" || translated.MaxTokens != 24 ||
-			len(translated.System) != 1 || translated.System[0]["text"] != "Follow the task." ||
+			len(translated.System) != 3 ||
+			!strings.HasPrefix(translated.System[0]["text"], "x-anthropic-billing-header:") ||
+			translated.System[1]["text"] != "You are Claude Code, Anthropic's official CLI for Claude." ||
+			translated.System[2]["text"] != "Follow the task." ||
 			len(translated.Messages) != 3 || translated.Messages[1].Role != "assistant" ||
 			len(translated.Messages[1].Content) != 1 || translated.Messages[1].Content[0]["type"] != "tool_use" ||
 			len(translated.Messages[2].Content) != 2 || translated.Messages[2].Content[0]["tool_use_id"] != "previous" ||
@@ -143,6 +152,10 @@ func TestClaudeChatTranslation(t *testing.T) {
 func TestClaudeAPIKeyRouting(t *testing.T) {
 	var oauthAttempts atomic.Int32
 	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/oauth/profile" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if r.URL.Path != "/v1/messages" || r.Header.Get("Authorization") != "Bearer test-access-token" {
 			t.Error("OAuth upstream did not receive the expected request")
 		}

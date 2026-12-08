@@ -176,7 +176,14 @@ func providerModelList(r *web.Request) *web.Response {
 	if err != nil {
 		return providerError(err)
 	}
-	ids := fetchModelIDs(r.Context(), node.Type, account)
+	var ids []string
+	if account.APIKey == database.ConfiguredWorkersAIKey {
+		if err := json.Unmarshal([]byte(account.EnabledModels), &ids); err != nil {
+			return web.Fail(err)
+		}
+	} else {
+		ids = fetchModelIDs(r.Context(), node.Type, account)
+	}
 	if ids == nil {
 		return dashboardError(http.StatusBadGateway, "The provider did not return a model list")
 	}

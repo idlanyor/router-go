@@ -92,9 +92,12 @@ func TestPlainClientsCanUseCodexResponses(t *testing.T) {
 		t.Fatalf("lite request: %s", sent)
 	}
 
-	// The client's own identity is passed on, never replaced.
-	call("/v1/messages", `{"model":"cc/claude-model","messages":[{"role":"user","content":"hi"}],"max_tokens":5}`)
+	// Codex passes on the client's own identity; Claude OAuth presents the Claude Code fingerprint.
 	if identity != "my-client/1.0|mine" {
-		t.Fatalf("client identity: %q", identity)
+		t.Fatalf("codex client identity: %q", identity)
+	}
+	call("/v1/messages", `{"model":"cc/claude-model","messages":[{"role":"user","content":"hi"}],"max_tokens":5}`)
+	if !strings.HasPrefix(identity, "claude-cli/") || !strings.HasSuffix(identity, "|cli") {
+		t.Fatalf("claude oauth identity: %q", identity)
 	}
 }

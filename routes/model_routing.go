@@ -113,12 +113,21 @@ func (gateway Gateway) resolveModelRoute(ctx context.Context, model, path string
 				if len(models) != 0 && !slices.Contains(models, upstreamModel) {
 					continue
 				}
-				base, err := database.ProviderURL(account.BaseURL)
-				if err != nil {
-					return modelRoute{}, err
+				var upstream Upstream
+				if account.APIKey == database.ConfiguredWorkersAIKey {
+					if gateway.WorkersAI == nil || account.BaseURL != gateway.WorkersAI.BaseURL.String() {
+						continue
+					}
+					upstream = *gateway.WorkersAI
+				} else {
+					base, err := database.ProviderURL(account.BaseURL)
+					if err != nil {
+						return modelRoute{}, err
+					}
+					upstream = Upstream{BaseURL: base, APIKey: account.APIKey}
 				}
 				available = append(available, providerTarget{
-					Upstream:  Upstream{BaseURL: base, APIKey: account.APIKey},
+					Upstream:  upstream,
 					accountID: account.ID, accountName: account.Name,
 				})
 			}

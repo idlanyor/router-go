@@ -30,6 +30,7 @@ type Upstream struct {
 	BaseURL         *url.URL
 	APIKey          string
 	AccessTokenFile string
+	client          *http.Client
 }
 
 type Gateway struct {
@@ -37,6 +38,7 @@ type Gateway struct {
 	CodexOAuth, ClaudeOAuth *OAuthProvider
 	ClaudeAPI               *Upstream
 	ClaudePlatform          *Upstream
+	WorkersAI               *Upstream
 	Models                  []string
 	TrustedProxies          []netip.Prefix
 }
@@ -287,7 +289,7 @@ func callModelRoutes(client *http.Client, r *http.Request, routes []modelRoute, 
 					continue
 				}
 			}
-			response, err := callUpstream(client, upstreamRequest, candidate.Upstream, upstreamPath, upstreamBody, upstreamAnthropic, codexLite, credentials)
+			response, err := callUpstream(client, upstreamRequest, candidate.Upstream, upstreamPath, upstreamBody, upstreamAnthropic, codexLite, candidate.accountID, credentials)
 			if err == nil && candidate.accountID != "" {
 				if healthErr := database.RecordAccountStatus(context.WithoutCancel(r.Context()), candidate.accountID, response.StatusCode); healthErr != nil {
 					slog.WarnContext(r.Context(), "Could not record account status", "error", healthErr)
@@ -299,7 +301,7 @@ func callModelRoutes(client *http.Client, r *http.Request, routes []modelRoute, 
 				renewed, refreshErr := oauthAccess(r.Context(), candidate.oauth, candidate.accountID, credentials.AccessToken)
 				if refreshErr == nil && renewed.AccessToken != credentials.AccessToken {
 					response.Body.Close()
-					response, err = callUpstream(client, upstreamRequest, candidate.Upstream, upstreamPath, upstreamBody, upstreamAnthropic, codexLite, renewed)
+					response, err = callUpstream(client, upstreamRequest, candidate.Upstream, upstreamPath, upstreamBody, upstreamAnthropic, codexLite, candidate.accountID, renewed)
 				}
 			}
 			if err != nil || !canTryNextAccount(response.StatusCode) || last {
@@ -319,13 +321,22 @@ func callModelRoutes(client *http.Client, r *http.Request, routes []modelRoute, 
 	return nil, servedRoute{}, errors.New("no model routes available")
 }
 
-func callUpstream(client *http.Client, r *http.Request, upstream Upstream, path string, body []byte, anthropic, codexLite bool, oauth database.OAuthCredentials) (*http.Response, error) {
+func callUpstream(client *http.Client, r *http.Request, upstream Upstream, path string, body []byte, anthropic, codexLite bool, accountID string, oauth database.OAuthCredentials) (*http.Response, error) {
+	if upstream.client != nil {
+		client = upstream.client
+	}
 	target := upstream.BaseURL.JoinPath(path)
 	target.RawQuery = r.URL.RawQuery
+	var claudeSessionID string
 	if anthropic && oauth.AccessToken != "" {
 		query := target.Query()
 		query.Set("beta", "true")
 		target.RawQuery = query.Encode()
+		var err error
+		body, claudeSessionID, err = cloakClaudeOAuthBody(r.Context(), client, upstream.BaseURL, accountID, oauth, r.Header.Get("X-Claude-Code-Session-Id"), body)
+		if err != nil {
+			return nil, err
+		}
 	}
 	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.String(), bytes.NewReader(body))
 	if err != nil {
@@ -350,30 +361,23 @@ func callUpstream(client *http.Client, r *http.Request, upstream Upstream, path 
 		request.Header.Set("Authorization", "Bearer "+upstream.APIKey)
 	}
 	if oauth.AccessToken != "" {
-		// Pass on who the client really is. The gateway never claims to be another client.
-		for _, name := range []string{"User-Agent", "X-App", "Originator"} {
-			if value := r.Header.Get(name); value != "" {
-				request.Header.Set(name, value)
-			}
-		}
-		if anthropic && r.URL.Path == "/v1/messages" {
-			for _, name := range []string{
-				"X-Claude-Code-Session-Id", "Anthropic-Dangerous-Direct-Browser-Access",
-				"X-Stainless-Arch", "X-Stainless-Lang", "X-Stainless-Os", "X-Stainless-Package-Version",
-				"X-Stainless-Retry-Count", "X-Stainless-Runtime", "X-Stainless-Runtime-Version", "X-Stainless-Timeout",
-			} {
+		if anthropic {
+			applyClaudeOAuthHeaders(request, r, claudeSessionID)
+		} else {
+			// Pass on who the client really is for Codex OAuth.
+			for _, name := range []string{"User-Agent", "X-App", "Originator"} {
 				if value := r.Header.Get(name); value != "" {
 					request.Header.Set(name, value)
 				}
 			}
+			if oauth.AccountID != "" {
+				request.Header.Set("ChatGPT-Account-ID", oauth.AccountID)
+			}
+			if codexLite {
+				request.Header.Set("X-OpenAI-Internal-Codex-Responses-Lite", "true")
+			}
 		}
 		request.Header.Set("Authorization", "Bearer "+oauth.AccessToken)
-		if !anthropic && oauth.AccountID != "" {
-			request.Header.Set("ChatGPT-Account-ID", oauth.AccountID)
-		}
-		if codexLite {
-			request.Header.Set("X-OpenAI-Internal-Codex-Responses-Lite", "true")
-		}
 	}
 	if upstream.AccessTokenFile != "" {
 		token, err := readPlatformAccessToken(upstream.AccessTokenFile)

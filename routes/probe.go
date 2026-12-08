@@ -105,9 +105,6 @@ func (p *prober) model(r *web.Request) *web.Response {
 	}
 	if response.status >= 300 {
 		message = fmt.Sprintf("HTTP %d: %.240s", response.status, message)
-		if response.status == http.StatusTooManyRequests && (strings.HasPrefix(input.Model, "cc/") || strings.HasPrefix(input.Model, "claude/")) {
-			message += " (Claude OAuth accounts only answer Claude Code; this test is a plain request)"
-		}
 	}
 	return web.JSON(map[string]any{"ok": message == "", "latencyMs": latency, "status": response.status, "error": message})
 }
@@ -154,6 +151,9 @@ func (p *prober) apiKeyStatus(ctx context.Context, connection database.Connectio
 	account, err := database.AccountByID(ctx, connection.ID)
 	if err != nil {
 		return 0, err
+	}
+	if account.APIKey == database.ConfiguredWorkersAIKey {
+		return p.gateway.workersAIStatus(ctx, account.BaseURL)
 	}
 	status, _, err := probeKey(ctx, account.BaseURL, account.APIKey, node.Type, "")
 	return status, err

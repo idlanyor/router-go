@@ -66,21 +66,12 @@ func ListConnections(ctx context.Context, oauthProviders []string) ([]Connection
 		})
 	}
 	for _, provider := range oauthProviders {
-		accounts, err := db.Select[struct {
-			ID, Name   string
-			Priority   int
-			NeedsLogin bool `db:"needs_login"`
-		}](ctx, `SELECT id, name, priority, needs_login FROM native_oauth_accounts
-			WHERE provider = ? ORDER BY priority, id`, provider)
+		accounts, err := db.Select[Connection](ctx, `SELECT `+oauthConnectionFields+` FROM native_oauth_accounts
+			WHERE provider = ? AND deleted = 0 ORDER BY priority, id`, provider)
 		if err != nil {
 			return nil, err
 		}
-		for _, account := range accounts {
-			connections = append(connections, Connection{
-				ID: account.ID, Provider: provider, Name: account.Name, AuthType: "oauth",
-				Priority: account.Priority, IsActive: !account.NeedsLogin,
-			})
-		}
+		connections = append(connections, accounts...)
 	}
 	return connections, nil
 }

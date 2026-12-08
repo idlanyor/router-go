@@ -18,6 +18,9 @@ var (
 	errProviderProtocol    = errors.New("the selected provider uses a different API format")
 )
 
+const claudeAPIAccountID = "configured:claude-api-key"
+const claudeAPIAccountName = "Claude API key"
+
 type providerTarget struct {
 	Upstream
 	accountID, accountName string
@@ -36,16 +39,20 @@ func (gateway Gateway) resolveModelRoute(ctx context.Context, model, path string
 	prefix, upstreamModel, qualified := strings.Cut(target, "/")
 	if qualified {
 		var oauth *OAuthProvider
+		var api *Upstream
+		var platform *Upstream
 		var provider, protocol string
 		switch prefix {
 		case "cx", "codex":
 			oauth, provider, protocol = gateway.CodexOAuth, "codex", "/responses"
 		case "cc", "claude":
 			oauth, provider, protocol = gateway.ClaudeOAuth, "claude", "/messages"
+			api = gateway.ClaudeAPI
+			platform = gateway.ClaudePlatform
 		}
 		if provider != "" {
 			route := modelRoute{provider: provider, model: upstreamModel}
-			if oauth == nil {
+			if oauth == nil && api == nil && platform == nil {
 				return modelRoute{}, errProviderUnavailable
 			}
 			if protocol != path && path != "/chat/completions" {
@@ -54,14 +61,28 @@ func (gateway Gateway) resolveModelRoute(ctx context.Context, model, path string
 				}
 				route.bridge = true
 			}
-			accounts, err := database.OAuthAccounts(ctx, provider)
-			if err != nil {
-				return modelRoute{}, err
+			if platform != nil {
+				// A Platform token bills its linked organization, so this mode selects one explicit credential.
+				route.accounts = []providerTarget{{
+					Upstream: *platform, accountID: claudePlatformAccountID, accountName: claudePlatformAccountName,
+				}}
+				return route, nil
 			}
-			for _, account := range accounts {
+			if oauth != nil {
+				accounts, err := database.OAuthAccounts(ctx, provider)
+				if err != nil {
+					return modelRoute{}, err
+				}
+				for _, account := range accounts {
+					route.accounts = append(route.accounts, providerTarget{
+						Upstream: Upstream{BaseURL: oauth.BaseURL}, oauth: oauth,
+						accountID: account.ID, accountName: account.Name,
+					})
+				}
+			}
+			if api != nil {
 				route.accounts = append(route.accounts, providerTarget{
-					Upstream: Upstream{BaseURL: oauth.BaseURL}, oauth: oauth,
-					accountID: account.ID, accountName: account.Name,
+					Upstream: *api, accountID: claudeAPIAccountID, accountName: claudeAPIAccountName,
 				})
 			}
 			if len(route.accounts) == 0 {

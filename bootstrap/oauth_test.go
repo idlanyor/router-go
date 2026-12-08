@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.laravel.com/crypt"
+	"go.laravel.com/db"
 
 	"irengrouter/gateway/database"
 )
@@ -28,7 +29,19 @@ func TestNativeOAuthRoutesAndRotatedTokens(t *testing.T) {
 				GrantType    string `json:"grant_type"`
 				RefreshToken string `json:"refresh_token"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&grant); err != nil || grant.GrantType != "refresh_token" {
+			var err error
+			if r.URL.Path == "/codex/token" {
+				err = r.ParseForm()
+				grant.ClientID = r.PostForm.Get("client_id")
+				grant.GrantType = r.PostForm.Get("grant_type")
+				grant.RefreshToken = r.PostForm.Get("refresh_token")
+				if r.PostForm.Get("scope") != "openid profile email offline_access" {
+					t.Error("incorrect Codex refresh scope")
+				}
+			} else {
+				err = json.NewDecoder(r.Body).Decode(&grant)
+			}
+			if err != nil || grant.GrantType != "refresh_token" {
 				t.Error("invalid token exchange payload")
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -142,5 +155,87 @@ func TestNativeOAuthRoutesAndRotatedTokens(t *testing.T) {
 	invalid, err := database.LoadOAuthState(ctx, "claude-invalid")
 	if err != nil || !invalid.NeedsLogin || claudeRefreshes.Load() != 2 {
 		t.Fatal("invalid_grant did not disable the expired account and select the next account")
+	}
+}
+
+func TestClaudeOAuthRetriesRejectedTokenOnlyWhenOwned(t *testing.T) {
+	for _, ownsRefresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refresh_enabled=%t", ownsRefresh), func(t *testing.T) {
+			var refreshes, messages atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/token":
+					refreshes.Add(1)
+					fmt.Fprint(w, `{"access_token":"renewed-access","refresh_token":"rotated-refresh","expires_in":3600}`)
+				case "/v1/messages":
+					attempt := messages.Add(1)
+					if r.Header.Get("User-Agent") != "Test Claude client" ||
+						r.Header.Get("X-Claude-Code-Session-Id") != "test-client-session" || r.Header.Get("X-Stainless-Os") != "Linux" ||
+						r.Header.Get("X-Stainless-Package-Version") != "" || r.Header.Get("Cookie") != "" ||
+						r.Header.Get("Anthropic-Beta") != "oauth-2025-04-20,context-management-2025-06-27,interleaved-thinking-2025-05-14,client-beta" {
+						t.Error("upstream did not receive the expected client identity and beta headers")
+					}
+					if attempt == 1 && r.Header.Get("Authorization") == "Bearer rejected-access" {
+						w.WriteHeader(http.StatusUnauthorized)
+						fmt.Fprint(w, `{"type":"error","error":{"type":"authentication_error","message":"Token revoked"}}`)
+						return
+					}
+					if attempt != 2 || r.Header.Get("Authorization") != "Bearer renewed-access" {
+						t.Error("unexpected request after token rejection")
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					fmt.Fprint(w, `{"type":"message","id":"msg_retried"}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			app := testApp(t, map[string]string{
+				"IR_CLAUDE_OAUTH_BASE_URL": upstream.URL + "/v1", "IR_CLAUDE_OAUTH_TOKEN_URL": upstream.URL + "/token",
+				"IR_CLAUDE_OAUTH_CLIENT_ID": "test-client",
+			})
+			ctx := app.Context(t.Context())
+			if err := database.SaveOAuthAccount(ctx, database.OAuthAccountInput{
+				ID: "claude-retry", Provider: "claude", ExpiresAt: time.Now().Add(time.Hour),
+				OAuthCredentials: database.OAuthCredentials{AccessToken: "rejected-access", RefreshToken: "original-refresh"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !ownsRefresh {
+				if _, err := db.Exec(ctx, `UPDATE native_oauth_accounts SET refresh_enabled = 0 WHERE id = ?`, "claude-retry"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			name := "Claude client"
+			key, err := database.CreateKey(ctx, database.KeyInput{Name: &name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{
+				"model":"cc/claude-demo","max_tokens":2048,"messages":[{"role":"user","content":"hello"}],
+				"context_management":{"edits":[{"type":"clear_tool_uses_20250919"}]},"thinking":{"type":"enabled","budget_tokens":1024}}`))
+			r.Header.Set("Authorization", "Bearer "+key.Key)
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("User-Agent", "Test Claude client")
+			r.Header.Set("X-Claude-Code-Session-Id", "test-client-session")
+			r.Header.Set("X-Stainless-Os", "Linux")
+			r.Header.Set("Cookie", "client-cookie=local-only")
+			r.Header.Add("Anthropic-Beta", "client-beta, oauth-2025-04-20")
+			r.Header.Add("Anthropic-Beta", "context-management-2025-06-27")
+			got := httptest.NewRecorder()
+			app.ServeHTTP(got, r)
+			if !ownsRefresh {
+				if got.Code != http.StatusUnauthorized || refreshes.Load() != 0 || messages.Load() != 1 {
+					t.Fatalf("expected original 401 without refresh, got %d %s", got.Code, got.Body)
+				}
+				return
+			}
+			if got.Code != http.StatusOK || refreshes.Load() != 1 || messages.Load() != 2 ||
+				!strings.Contains(got.Body.String(), `"id":"msg_retried"`) {
+				t.Fatalf("expected retry after one refresh, got %d %s", got.Code, got.Body)
+			}
+		})
 	}
 }

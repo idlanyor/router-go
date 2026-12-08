@@ -114,13 +114,20 @@ func (gateway Gateway) availableModels(ctx context.Context, fetch bool) ([]liste
 			catalog.addChat(add, id, node.Prefix, node.ID)
 		}
 	}
-	for _, provider := range gateway.oauthProviders() {
-		accounts, err := database.OAuthAccounts(ctx, provider)
-		if err != nil {
-			return nil, err
-		}
-		if len(accounts) == 0 {
-			continue
+	providers := gateway.oauthProviders()
+	configuredClaude := gateway.ClaudeAPI != nil || gateway.ClaudePlatform != nil
+	if configuredClaude && !slices.Contains(providers, "claude") {
+		providers = append(providers, "claude")
+	}
+	for _, provider := range providers {
+		if provider != "claude" || !configuredClaude {
+			accounts, err := database.OAuthAccounts(ctx, provider)
+			if err != nil {
+				return nil, err
+			}
+			if len(accounts) == 0 {
+				continue
+			}
 		}
 		alias := map[string]string{"codex": "cx", "claude": "cc"}[provider]
 		for _, id := range append(slices.Clone(staticModels[provider]), catalog.extra(provider, alias)...) {

@@ -27,7 +27,7 @@ var oauthOwnershipMigration = db.Migration{
 // Bun still rotates their refresh tokens. Accounts the gateway already refreshes are left
 // alone: the snapshot may hold a refresh token that has since been rotated away.
 func importLegacyOAuth(ctx context.Context, source *sql.Tx, counts *ImportCounts) error {
-	if _, err := db.Exec(ctx, "DELETE FROM native_oauth_accounts WHERE legacy_imported = 1 AND refresh_enabled = 0"); err != nil {
+	if _, err := db.Exec(ctx, "DELETE FROM native_oauth_accounts WHERE legacy_imported = 1 AND refresh_enabled = 0 AND deleted = 0"); err != nil {
 		return err
 	}
 	rows, err := source.QueryContext(ctx, `
@@ -95,7 +95,7 @@ func importLegacyOAuth(ctx context.Context, source *sql.Tx, counts *ImportCounts
 
 // TakeOverOAuthRefresh makes the gateway the refresh owner of every imported account.
 func TakeOverOAuthRefresh(ctx context.Context) (int64, error) {
-	result, err := db.Exec(ctx, "UPDATE native_oauth_accounts SET refresh_enabled = 1 WHERE refresh_enabled = 0")
+	result, err := db.Exec(ctx, "UPDATE native_oauth_accounts SET refresh_enabled = 1 WHERE refresh_enabled = 0 AND deleted = 0")
 	if err != nil {
 		return 0, err
 	}

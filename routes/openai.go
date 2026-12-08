@@ -26,13 +26,16 @@ import (
 const maxGatewayBody = 16 << 20
 
 type Upstream struct {
-	BaseURL *url.URL
-	APIKey  string
+	BaseURL         *url.URL
+	APIKey          string
+	AccessTokenFile string
 }
 
 type Gateway struct {
 	OpenAI, Anthropic       Upstream
 	CodexOAuth, ClaudeOAuth *OAuthProvider
+	ClaudeAPI               *Upstream
+	ClaudePlatform          *Upstream
 	Models                  []string
 	TrustedProxies          []netip.Prefix
 }
@@ -125,6 +128,10 @@ func (gateway Gateway) forward(client *http.Client, rotation *comboRotation, pat
 		}
 		response, served, err := callModelRoutes(client, r, routes, &entry, model, path, body, anthropic, savers)
 		if err != nil {
+			if errors.Is(err, errPlatformAccessToken) {
+				fail(http.StatusServiceUnavailable, "server_error", "upstream_credentials_unavailable", "Claude Platform OAuth credentials are unavailable")
+				return
+			}
 			var inputError *chatTranslationInputError
 			if errors.As(err, &inputError) {
 				fail(http.StatusBadRequest, "invalid_request_error", "unsupported_chat_request", inputError.Error())
@@ -139,10 +146,19 @@ func (gateway Gateway) forward(client *http.Client, rotation *comboRotation, pat
 			fail(http.StatusBadGateway, "server_error", "upstream_redirect", "Upstream returned a redirect")
 			return
 		}
-		for _, name := range []string{"Content-Type", "Retry-After", "X-Request-Id"} {
-			if value := response.Header.Get(name); value != "" {
-				w.Header().Set(name, value)
+		for name, values := range response.Header {
+			switch name {
+			case "Content-Type", "Retry-After", "X-Should-Retry", "Request-Id", "X-Request-Id":
+				w.Header()[name] = values
+			default:
+				if strings.HasPrefix(name, "Anthropic-Ratelimit-") {
+					w.Header()[name] = values
+				}
 			}
+		}
+		if served.provider == "claude" && !anthropic && response.StatusCode >= 400 {
+			writeClaudeOpenAIError(w, response)
+			return
 		}
 		if served.bridge != nil {
 			tokens, err := served.bridge.serveBridged(w, response, served, model)
@@ -151,10 +167,6 @@ func (gateway Gateway) forward(client *http.Client, rotation *comboRotation, pat
 			}
 			entry.TokenCounts = tokens
 			entry.Status = usageStatus(r.Context(), response.StatusCode, err, false)
-			return
-		}
-		if entry.Provider == "claude" && path == "/chat/completions" && response.StatusCode >= 400 {
-			writeClaudeChatError(w, response)
 			return
 		}
 		if (entry.Provider == "codex" || entry.Provider == "claude") && path == "/chat/completions" && response.StatusCode >= 200 && response.StatusCode < 300 {
@@ -229,8 +241,14 @@ func callModelRoutes(client *http.Client, r *http.Request, routes []modelRoute, 
 			upstreamPath = "/responses"
 			upstreamRequest = upstreamRequest.Clone(r.Context())
 			upstreamRequest.Header.Set("Accept", "text/event-stream")
-			model, _ := codexModelEffort(route.model)
+			model, _ := codexModelEffort(codexUpstreamModel(route.model))
 			codexLite = isCodexLite(model)
+		} else if route.provider == "codex" && upstreamPath == "/responses" {
+			var err error
+			upstreamBody, codexLite, err = normalizeCodexResponses(upstreamBody)
+			if err != nil {
+				return nil, servedRoute{}, err
+			}
 		} else if route.provider == "claude" && upstreamPath == "/chat/completions" {
 			var err error
 			upstreamBody, err = translateClaudeChatRequest(upstreamBody)
@@ -249,7 +267,7 @@ func callModelRoutes(client *http.Client, r *http.Request, routes []modelRoute, 
 			var credentials database.OAuthCredentials
 			if candidate.oauth != nil {
 				var err error
-				credentials, err = oauthAccess(r.Context(), candidate.oauth, candidate.accountID)
+				credentials, err = oauthAccess(r.Context(), candidate.oauth, candidate.accountID, "")
 				if err != nil {
 					if last || r.Context().Err() != nil {
 						return nil, servedRoute{}, err
@@ -258,7 +276,24 @@ func callModelRoutes(client *http.Client, r *http.Request, routes []modelRoute, 
 				}
 			}
 			response, err := callUpstream(client, upstreamRequest, candidate.Upstream, upstreamPath, upstreamBody, upstreamAnthropic, codexLite, credentials)
+			if err == nil && route.provider == "claude" && candidate.oauth != nil &&
+				(response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
+				// Refresh ownership is checked inside oauthAccess. Keep the original response if refresh fails.
+				renewed, refreshErr := oauthAccess(r.Context(), candidate.oauth, candidate.accountID, credentials.AccessToken)
+				if refreshErr == nil && renewed.AccessToken != credentials.AccessToken {
+					response.Body.Close()
+					response, err = callUpstream(client, upstreamRequest, candidate.Upstream, upstreamPath, upstreamBody, upstreamAnthropic, codexLite, renewed)
+				}
+			}
 			if err != nil || !canTryNextAccount(response.StatusCode) || last {
+				if err == nil && route.provider == "codex" && path == "/responses" {
+					var options struct{ Stream bool }
+					_ = json.Unmarshal(body, &options)
+					if err = shapeCodexResponse(response, options.Stream); err != nil {
+						response.Body.Close()
+						return nil, servedRoute{}, err
+					}
+				}
 				return response, servedRoute{provider: route.provider, bridge: bridged, body: chatBody}, err
 			}
 			response.Body.Close()
@@ -287,10 +322,7 @@ func callUpstream(client *http.Client, r *http.Request, upstream Upstream, path 
 		request.Header.Set("Anthropic-Version", cmp.Or(r.Header.Get("Anthropic-Version"), "2023-06-01"))
 		betas := strings.Join(r.Header.Values("Anthropic-Beta"), ",")
 		if oauth.AccessToken != "" {
-			if betas != "" {
-				betas += ","
-			}
-			betas += "oauth-2025-04-20"
+			betas = claudeOAuthBetas(body, betas)
 		} else if upstream.APIKey != "" {
 			request.Header.Set("X-API-Key", upstream.APIKey)
 		}
@@ -301,12 +333,39 @@ func callUpstream(client *http.Client, r *http.Request, upstream Upstream, path 
 		request.Header.Set("Authorization", "Bearer "+upstream.APIKey)
 	}
 	if oauth.AccessToken != "" {
+		// Pass on who the client really is. The gateway never claims to be another client.
+		for _, name := range []string{"User-Agent", "X-App", "Originator"} {
+			if value := r.Header.Get(name); value != "" {
+				request.Header.Set(name, value)
+			}
+		}
+		if anthropic && r.URL.Path == "/v1/messages" {
+			for _, name := range []string{
+				"X-Claude-Code-Session-Id", "Anthropic-Dangerous-Direct-Browser-Access",
+				"X-Stainless-Arch", "X-Stainless-Lang", "X-Stainless-Os", "X-Stainless-Package-Version",
+				"X-Stainless-Retry-Count", "X-Stainless-Runtime", "X-Stainless-Runtime-Version", "X-Stainless-Timeout",
+			} {
+				if value := r.Header.Get(name); value != "" {
+					request.Header.Set(name, value)
+				}
+			}
+		}
 		request.Header.Set("Authorization", "Bearer "+oauth.AccessToken)
 		if !anthropic && oauth.AccountID != "" {
 			request.Header.Set("ChatGPT-Account-ID", oauth.AccountID)
 		}
 		if codexLite {
 			request.Header.Set("X-OpenAI-Internal-Codex-Responses-Lite", "true")
+		}
+	}
+	if upstream.AccessTokenFile != "" {
+		token, err := readPlatformAccessToken(upstream.AccessTokenFile)
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		if agent := r.UserAgent(); agent != "" {
+			request.Header.Set("User-Agent", agent)
 		}
 	}
 	return client.Do(request)

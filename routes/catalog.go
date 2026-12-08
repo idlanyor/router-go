@@ -10,9 +10,18 @@ import (
 )
 
 // registerCatalog serves what the dashboard's model pickers read.
-func registerCatalog(router *routing.Router, oauthProviders []string) {
+func (gateway Gateway) registerCatalog(router *routing.Router) {
 	router.Get("/api/providers", func(r *web.Request) *web.Response {
-		connections, err := database.ListConnections(r.Context(), oauthProviders)
+		connections, err := database.ListConnections(r.Context(), gateway.oauthProviders())
+		if err == nil && gateway.ClaudePlatform != nil {
+			connections = append(connections, database.Connection{
+				ID: claudePlatformAccountID, Name: claudePlatformAccountName, Provider: "claude", AuthType: "oauth", IsActive: true,
+			})
+		} else if err == nil && gateway.ClaudeAPI != nil {
+			connections = append(connections, database.Connection{
+				ID: claudeAPIAccountID, Name: claudeAPIAccountName, Provider: "claude", AuthType: "apikey", IsActive: true,
+			})
+		}
 		return catalogResponse("connections", connections, err)
 	})
 	router.Get("/api/provider-nodes", func(r *web.Request) *web.Response {
@@ -52,7 +61,7 @@ func (gateway Gateway) oauthProviders() []string {
 	if gateway.CodexOAuth != nil {
 		providers = append(providers, "codex")
 	}
-	if gateway.ClaudeOAuth != nil {
+	if gateway.ClaudeOAuth != nil && gateway.ClaudePlatform == nil {
 		providers = append(providers, "claude")
 	}
 	return providers

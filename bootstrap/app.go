@@ -1,8 +1,10 @@
 package bootstrap
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,11 +41,11 @@ func Options(env *config.Env) (laravel.Options, error) {
 			return laravel.Options{}, fmt.Errorf("IR_LEGACY_PORT requires a loopback SERVER_HOST")
 		}
 	}
-	openAI, err := configuredUpstream(env, "IR_OPENAI")
+	openAI, err := configuredUpstream(env, "IR_OPENAI", "")
 	if err != nil {
 		return laravel.Options{}, err
 	}
-	anthropic, err := configuredUpstream(env, "IR_ANTHROPIC")
+	anthropic, err := configuredUpstream(env, "IR_ANTHROPIC", "")
 	if err != nil {
 		return laravel.Options{}, err
 	}
@@ -56,6 +58,29 @@ func Options(env *config.Env) (laravel.Options, error) {
 		return laravel.Options{}, err
 	}
 	gateway := routes.Gateway{OpenAI: openAI, Anthropic: anthropic, CodexOAuth: codexOAuth, ClaudeOAuth: claudeOAuth}
+	if env.String("IR_CLAUDE_API_KEY", "") != "" {
+		claude, err := configuredUpstream(env, "IR_CLAUDE", "https://api.anthropic.com/v1")
+		if err != nil {
+			return laravel.Options{}, err
+		}
+		address, _ := netip.ParseAddr(claude.BaseURL.Hostname())
+		if claude.BaseURL.Scheme != "https" && !address.IsLoopback() {
+			return laravel.Options{}, fmt.Errorf("IR_CLAUDE_BASE_URL requires HTTPS or a loopback address")
+		}
+		gateway.ClaudeAPI = &claude
+	}
+	if file := env.String("IR_CLAUDE_PLATFORM_ACCESS_TOKEN_FILE", ""); file != "" {
+		base := cmp.Or(env.String("IR_CLAUDE_PLATFORM_BASE_URL", ""), "https://api.anthropic.com/v1")
+		target, err := database.ProviderURL(base)
+		if err != nil {
+			return laravel.Options{}, fmt.Errorf("IR_CLAUDE_PLATFORM_BASE_URL: %w", err)
+		}
+		address, _ := netip.ParseAddr(target.Hostname())
+		if target.Scheme != "https" && !address.IsLoopback() {
+			return laravel.Options{}, fmt.Errorf("IR_CLAUDE_PLATFORM_BASE_URL requires HTTPS or a loopback address")
+		}
+		gateway.ClaudePlatform = &routes.Upstream{BaseURL: target, AccessTokenFile: file}
+	}
 	for _, raw := range strings.Split(env.String("IR_TRUSTED_PROXIES", ""), ",") {
 		if raw = strings.TrimSpace(raw); raw != "" {
 			prefix, err := netip.ParsePrefix(raw)
@@ -128,7 +153,8 @@ func Options(env *config.Env) (laravel.Options, error) {
 
 func configuredOAuth(env *config.Env, prefix string) (*routes.OAuthProvider, error) {
 	base, token, client := env.String(prefix+"_BASE_URL", ""), env.String(prefix+"_TOKEN_URL", ""), env.String(prefix+"_CLIENT_ID", "")
-	if base == "" && token == "" && client == "" {
+	authorize := env.String(prefix+"_AUTHORIZE_URL", "")
+	if base == "" && token == "" && client == "" && authorize == "" {
 		return nil, nil
 	}
 	if base == "" || token == "" || client == "" {
@@ -142,20 +168,37 @@ func configuredOAuth(env *config.Env, prefix string) (*routes.OAuthProvider, err
 	if err != nil {
 		return nil, fmt.Errorf("%s_TOKEN_URL: %w", prefix, err)
 	}
-	for _, endpoint := range []struct{ name, scheme, host string }{
-		{"BASE_URL", upstream.Scheme, upstream.Hostname()}, {"TOKEN_URL", endpoint.Scheme, endpoint.Hostname()},
-	} {
-		address, _ := netip.ParseAddr(endpoint.host)
-		if endpoint.scheme != "https" && !address.IsLoopback() {
-			return nil, fmt.Errorf("%s_%s requires HTTPS or a loopback address", prefix, endpoint.name)
+	provider := &routes.OAuthProvider{BaseURL: upstream, TokenURL: endpoint, ClientID: client}
+	scope := "org:create_api_key user:profile user:inference"
+	if prefix == "IR_CODEX_OAUTH" {
+		provider.FormTokenRequest = true
+		scope = "openid profile email offline_access"
+	}
+	provider.Scope = env.String(prefix+"_SCOPE", scope)
+	if authorize != "" {
+		provider.AuthorizeURL, err = database.ProviderURL(authorize)
+		if err != nil {
+			return nil, fmt.Errorf("%s_AUTHORIZE_URL: %w", prefix, err)
 		}
 	}
-	return &routes.OAuthProvider{BaseURL: upstream, TokenURL: endpoint, ClientID: client}, nil
+	for name, target := range map[string]*url.URL{"BASE_URL": upstream, "TOKEN_URL": endpoint, "AUTHORIZE_URL": provider.AuthorizeURL} {
+		if target != nil {
+			address, _ := netip.ParseAddr(target.Hostname())
+			if target.Scheme != "https" && !address.IsLoopback() {
+				return nil, fmt.Errorf("%s_%s requires HTTPS or a loopback address", prefix, name)
+			}
+		}
+	}
+	return provider, nil
 }
 
-func configuredUpstream(env *config.Env, prefix string) (routes.Upstream, error) {
+func configuredUpstream(env *config.Env, prefix, defaultURL string) (routes.Upstream, error) {
 	upstream := routes.Upstream{APIKey: env.String(prefix+"_API_KEY", "")}
-	if raw := env.String(prefix+"_BASE_URL", ""); raw != "" {
+	raw := env.String(prefix+"_BASE_URL", defaultURL)
+	if raw == "" {
+		raw = defaultURL
+	}
+	if raw != "" {
 		parsed, err := database.ProviderURL(raw)
 		if err != nil {
 			return routes.Upstream{}, fmt.Errorf("%s_BASE_URL: %w", prefix, err)

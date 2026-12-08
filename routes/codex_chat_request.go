@@ -57,11 +57,11 @@ func translateCodexChatRequest(body []byte) ([]byte, error) {
 	if err != nil {
 		return nil, &chatTranslationInputError{err.Error()}
 	}
-	model, modelEffort := codexModelEffort(chat.Model)
+	model, modelEffort := codexModelEffort(codexUpstreamModel(chat.Model))
 	lite := isCodexLite(model)
 	result := map[string]any{
 		"model": model, "input": input, "stream": true, "store": false,
-		"instructions": "You are Codex, a coding assistant. Follow the developer and user instructions.",
+		"instructions": codexInstructions,
 	}
 	effort := chat.Reasoning
 	if effort == "" {

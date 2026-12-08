@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,6 +86,9 @@ func TestImportedOAuthRefreshWaitsForTakeOver(t *testing.T) {
 
 	account(time.Now().Add(time.Minute))
 	importSnapshot(1)
+	if err := database.DeleteOAuthConnection(ctx, "codex-one"); !errors.Is(err, database.ErrOAuthAccountUnavailable) {
+		t.Fatalf("account managed by Bun should reject delete: %v", err)
+	}
 	if status, body := call(); status != http.StatusOK || !strings.Contains(body, "snapshot-access") || !strings.Contains(body, "dummy-account") {
 		t.Fatalf("valid imported token: %d %s", status, body)
 	}
@@ -102,5 +106,15 @@ func TestImportedOAuthRefreshWaitsForTakeOver(t *testing.T) {
 	importSnapshot(0)
 	if status, body := call(); status != http.StatusOK || !strings.Contains(body, "rotated-access") {
 		t.Fatalf("re-import replaced a gateway-owned token: %d %s", status, body)
+	}
+	if err := database.DeleteOAuthConnection(ctx, "codex-one"); err != nil {
+		t.Fatal(err)
+	}
+	importSnapshot(0)
+	if count, err := database.TakeOverOAuthRefresh(ctx); err != nil || count != 0 {
+		t.Fatalf("take-over revived the removed account: %d %v", count, err)
+	}
+	if accounts, err := database.OAuthAccounts(ctx, "codex"); err != nil || len(accounts) != 0 {
+		t.Fatal("snapshot revived the removed account")
 	}
 }

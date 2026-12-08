@@ -19,12 +19,13 @@ import (
 )
 
 type OAuthProvider struct {
-	BaseURL, TokenURL *url.URL
-	ClientID          string
+	BaseURL, TokenURL, AuthorizeURL *url.URL
+	ClientID, Scope                 string
+	FormTokenRequest                bool
 }
 
 var (
-	oauthRefreshClient = &http.Client{
+	oauthTokenClient = &http.Client{
 		Timeout:       12 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -32,7 +33,7 @@ var (
 	errOAuthLogin   = errors.New("OAuth account needs reauthorization")
 )
 
-func oauthAccess(ctx context.Context, provider *OAuthProvider, accountID string) (database.OAuthCredentials, error) {
+func oauthAccess(ctx context.Context, provider *OAuthProvider, accountID, rejectedToken string) (database.OAuthCredentials, error) {
 	wait, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
 	for {
@@ -48,12 +49,13 @@ func oauthAccess(ctx context.Context, provider *OAuthProvider, accountID string)
 			return database.OAuthCredentials{}, err
 		}
 		now := time.Now()
-		if state.ExpiresAt > now.Add(2*time.Minute).Unix() {
+		usable := state.ExpiresAt > now.Unix() && credentials.AccessToken != rejectedToken
+		if usable && (rejectedToken != "" || state.ExpiresAt > now.Add(2*time.Minute).Unix()) {
 			return credentials, nil
 		}
 		if !state.RefreshEnabled {
 			// Another process owns this refresh token. Use the access token while it lasts.
-			if state.ExpiresAt > now.Unix() {
+			if usable {
 				return credentials, nil
 			}
 			return database.OAuthCredentials{}, errOAuthRefresh
@@ -70,7 +72,7 @@ func oauthAccess(ctx context.Context, provider *OAuthProvider, accountID string)
 			}
 			continue
 		}
-		if state.ExpiresAt > now.Unix() {
+		if usable {
 			return credentials, nil
 		}
 		if state.RefreshOwner == "" {
@@ -111,30 +113,15 @@ func refreshAndStore(ctx context.Context, provider *OAuthProvider, id, owner str
 }
 
 func (provider OAuthProvider) refresh(ctx context.Context, credentials database.OAuthCredentials) (database.OAuthCredentials, int64, error) {
-	body, _ := json.Marshal(map[string]string{
-		"grant_type": "refresh_token", "client_id": provider.ClientID, "refresh_token": credentials.RefreshToken,
-	})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.TokenURL.String(), bytes.NewReader(body))
+	grant := map[string]string{"grant_type": "refresh_token", "refresh_token": credentials.RefreshToken}
+	if provider.FormTokenRequest && provider.Scope != "" {
+		grant["scope"] = provider.Scope
+	}
+	tokens, status, err := provider.exchangeToken(ctx, grant)
 	if err != nil {
 		return database.OAuthCredentials{}, 0, errOAuthRefresh
 	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json")
-	response, err := oauthRefreshClient.Do(request)
-	if err != nil {
-		return database.OAuthCredentials{}, 0, errOAuthRefresh
-	}
-	defer response.Body.Close()
-	var tokens struct {
-		AccessToken  string          `json:"access_token"`
-		RefreshToken string          `json:"refresh_token"`
-		ExpiresIn    int64           `json:"expires_in"`
-		Error        json.RawMessage `json:"error"`
-	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&tokens); err != nil {
-		return database.OAuthCredentials{}, 0, errOAuthRefresh
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	if status < 200 || status >= 300 {
 		var code string
 		if json.Unmarshal(tokens.Error, &code) != nil {
 			var structured struct {
@@ -154,12 +141,7 @@ func (provider OAuthProvider) refresh(ctx context.Context, credentials database.
 	if tokens.AccessToken == "" || strings.ContainsAny(tokens.AccessToken, "\r\n") {
 		return database.OAuthCredentials{}, 0, errOAuthRefresh
 	}
-	var expiry int64
-	if tokens.ExpiresIn > 0 && tokens.ExpiresIn <= 365*24*60*60 {
-		expiry = now + tokens.ExpiresIn
-	} else {
-		expiry = jwtExpiryHint(tokens.AccessToken)
-	}
+	expiry := tokens.expiry(now)
 	if expiry <= now {
 		// Some successful exchanges omit expires_in for opaque access tokens.
 		// Keep their rotated refresh token and schedule the next check soon.
@@ -172,19 +154,68 @@ func (provider OAuthProvider) refresh(ctx context.Context, credentials database.
 	return credentials, expiry, nil
 }
 
+type oauthTokenResponse struct {
+	AccessToken  string          `json:"access_token"`
+	RefreshToken string          `json:"refresh_token"`
+	IDToken      string          `json:"id_token"`
+	ExpiresIn    int64           `json:"expires_in"`
+	Error        json.RawMessage `json:"error"`
+}
+
+func (tokens oauthTokenResponse) expiry(now int64) int64 {
+	if tokens.ExpiresIn > 0 && tokens.ExpiresIn <= 365*24*60*60 {
+		return now + tokens.ExpiresIn
+	}
+	return jwtExpiryHint(tokens.AccessToken)
+}
+
+func (provider OAuthProvider) exchangeToken(ctx context.Context, grant map[string]string) (oauthTokenResponse, int, error) {
+	grant["client_id"] = provider.ClientID
+	var body io.Reader
+	contentType := "application/json"
+	if provider.FormTokenRequest {
+		form := url.Values{}
+		for key, value := range grant {
+			form.Set(key, value)
+		}
+		body = strings.NewReader(form.Encode())
+		contentType = "application/x-www-form-urlencoded"
+	} else {
+		encoded, _ := json.Marshal(grant)
+		body = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.TokenURL.String(), body)
+	if err != nil {
+		return oauthTokenResponse{}, 0, err
+	}
+	request.Header.Set("Content-Type", contentType)
+	request.Header.Set("Accept", "application/json")
+	response, err := oauthTokenClient.Do(request)
+	if err != nil {
+		return oauthTokenResponse{}, 0, err
+	}
+	defer response.Body.Close()
+	var tokens oauthTokenResponse
+	err = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&tokens)
+	return tokens, response.StatusCode, err
+}
+
 // The provider's access token is passed back unchanged. An unverified exp claim
 // is only a scheduling hint when the refresh response omitted expires_in.
 func jwtExpiryHint(token string) int64 {
+	var claims struct{ Exp int64 }
+	decodeOAuthClaims(token, &claims)
+	return claims.Exp
+}
+
+func decodeOAuthClaims(token string, claims any) {
 	first, rest, ok := strings.Cut(token, ".")
 	payload, _, tail := strings.Cut(rest, ".")
 	if !ok || !tail || first == "" {
-		return 0
+		return
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(payload)
-	if err != nil {
-		return 0
+	if err == nil {
+		_ = json.Unmarshal(raw, claims)
 	}
-	var claims struct{ Exp int64 }
-	_ = json.Unmarshal(raw, &claims)
-	return claims.Exp
 }

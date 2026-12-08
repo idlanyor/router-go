@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,8 +20,11 @@ func TestClaudeChatTranslation(t *testing.T) {
 		if err == nil && strings.Contains(string(body), "rate-limit-case") {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Retry-After", "20")
+			w.Header().Set("Request-Id", "req_test")
+			w.Header().Set("X-Should-Retry", "true")
+			w.Header().Set("Anthropic-Ratelimit-Requests-Remaining", "0")
 			w.WriteHeader(http.StatusTooManyRequests)
-			fmt.Fprint(w, `{"type":"error","error":{"type":"rate_limit_error","message":"Try later"}}`)
+			fmt.Fprint(w, `{"type":"error","error":{"type":"rate_limit_error","message":"Try later","details":{"error_code":"ramp_limit_exceeded"}}}`)
 			return
 		}
 		var translated struct {
@@ -128,7 +132,111 @@ func TestClaudeChatTranslation(t *testing.T) {
 	got := httptest.NewRecorder()
 	app.ServeHTTP(got, throttled)
 	if got.Code != http.StatusTooManyRequests || got.Header().Get("Retry-After") != "20" ||
-		!strings.Contains(got.Body.String(), `"code":"rate_limit_error"`) {
+		got.Header().Get("Request-Id") != "req_test" || got.Header().Get("X-Should-Retry") != "true" ||
+		got.Header().Get("Anthropic-Ratelimit-Requests-Remaining") != "0" ||
+		!strings.Contains(got.Body.String(), `"type":"rate_limit_error"`) ||
+		!strings.Contains(got.Body.String(), `"code":"ramp_limit_exceeded"`) {
 		t.Fatalf("translated rate limit: %d %s", got.Code, got.Body)
+	}
+}
+
+func TestClaudeAPIKeyRouting(t *testing.T) {
+	var oauthAttempts atomic.Int32
+	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" || r.Header.Get("Authorization") != "Bearer test-access-token" {
+			t.Error("OAuth upstream did not receive the expected request")
+		}
+		oauthAttempts.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(oauth.Close)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" || r.URL.Query().Has("beta") ||
+			r.Header.Get("X-API-Key") != "test-platform-key" || r.Header.Get("Authorization") != "" ||
+			r.Header.Get("Anthropic-Beta") != "" || r.Header.Get("Anthropic-Version") != "2023-06-01" {
+			t.Error("API-key upstream did not receive the expected request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var body struct {
+			Model  string
+			Stream bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != "claude-sonnet-5" || !body.Stream {
+			t.Error("API-key upstream did not receive a streaming Messages request for the selected model")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, event := range []string{
+			`{"type":"message_start","message":{"id":"msg_api","usage":{"input_tokens":3}}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK"}}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`,
+			`{"type":"message_stop"}`,
+		} {
+			fmt.Fprintf(w, "data: %s\n\n", event)
+			w.(http.Flusher).Flush()
+		}
+	}))
+	t.Cleanup(api.Close)
+	for _, mode := range []string{"api-key-only", "oauth-fallback"} {
+		t.Run(mode, func(t *testing.T) {
+			vars := map[string]string{"IR_CLAUDE_BASE_URL": api.URL + "/v1", "IR_CLAUDE_API_KEY": "test-platform-key"}
+			if mode == "oauth-fallback" {
+				vars["IR_CLAUDE_OAUTH_BASE_URL"] = oauth.URL + "/v1"
+				vars["IR_CLAUDE_OAUTH_TOKEN_URL"] = oauth.URL + "/token"
+				vars["IR_CLAUDE_OAUTH_CLIENT_ID"] = "test-client"
+			}
+			app := testApp(t, vars)
+			ctx := app.Context(t.Context())
+			if mode == "oauth-fallback" {
+				if err := database.SaveOAuthAccount(ctx, database.OAuthAccountInput{
+					ID: "claude-test-account", Provider: "claude", ExpiresAt: time.Now().Add(time.Hour),
+					OAuthCredentials: database.OAuthCredentials{AccessToken: "test-access-token", RefreshToken: "test-refresh-token"},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			name := "test client"
+			key, err := database.CreateKey(ctx, database.KeyInput{Name: &name, Models: json.RawMessage(`["cc/claude-sonnet-5"]`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			serve := func(method, path, body string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, path, strings.NewReader(body))
+				r.Header.Set("Authorization", "Bearer "+key.Key)
+				r.Header.Set("Content-Type", "application/json")
+				got := httptest.NewRecorder()
+				app.ServeHTTP(got, r)
+				return got
+			}
+			if models := serve(http.MethodGet, "/v1/models", ""); models.Code != http.StatusOK ||
+				!strings.Contains(models.Body.String(), `"id":"cc/claude-sonnet-5"`) {
+				t.Fatalf("Claude API-key model missing: %d %s", models.Code, models.Body)
+			}
+			before := oauthAttempts.Load()
+			for _, tc := range []struct{ path, delta, terminal string }{
+				{"/v1/messages", `"text":"OK"`, `"type":"message_stop"`},
+				{"/v1/chat/completions", `"content":"OK"`, "data: [DONE]"},
+			} {
+				got := serve(http.MethodPost, tc.path, `{"model":"cc/claude-sonnet-5","stream":true,"max_tokens":16,"messages":[{"role":"user","content":"hello"}]}`)
+				if got.Code != http.StatusOK || !got.Flushed || !strings.Contains(got.Body.String(), tc.delta) ||
+					!strings.Contains(got.Body.String(), tc.terminal) {
+					t.Fatalf("%s returned %d %s", tc.path, got.Code, got.Body)
+				}
+			}
+			if mode == "oauth-fallback" && oauthAttempts.Load()-before != 2 {
+				t.Fatal("the gateway must try OAuth first for both endpoints")
+			}
+			rows, err := database.RecentUsage(ctx, 3)
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("expected a usage entry per request, got %d: %v", len(rows), err)
+			}
+			for _, row := range rows {
+				if row.Provider != "claude" || row.PromptTokens != 3 || row.CompletionTokens != 1 {
+					t.Fatalf("unexpected usage: %+v", row)
+				}
+			}
+		})
 	}
 }

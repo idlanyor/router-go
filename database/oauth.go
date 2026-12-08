@@ -82,7 +82,7 @@ func SaveOAuthAccount(ctx context.Context, input OAuthAccountInput) error {
 		ON CONFLICT(id) DO UPDATE SET name=excluded.name, priority=excluded.priority,
 			credentials=excluded.credentials, expires_at=excluded.expires_at,
 			refresh_owner='', refresh_until=0, needs_login=0,
-			refresh_enabled=1, legacy_imported=0
+			refresh_enabled=1, legacy_imported=0, is_active=1, deleted=0
 		WHERE native_oauth_accounts.provider = excluded.provider
 			AND (refresh_owner = '' OR refresh_until <= UNIXEPOCH())`,
 		input.ID, input.Provider, name, input.Priority, credentials, input.ExpiresAt.Unix())
@@ -101,17 +101,18 @@ func SaveOAuthAccount(ctx context.Context, input OAuthAccountInput) error {
 
 func OAuthAccounts(ctx context.Context, provider string) ([]OAuthAccount, error) {
 	return db.Select[OAuthAccount](ctx, `SELECT id, name FROM native_oauth_accounts
-		WHERE provider = ? AND needs_login = 0 ORDER BY priority, id`, provider)
+		WHERE provider = ? AND needs_login = 0 AND is_active = 1 AND deleted = 0 ORDER BY priority, id`, provider)
 }
 
 func LoadOAuthState(ctx context.Context, id string) (OAuthState, error) {
 	return db.SelectOne[OAuthState](ctx, `SELECT credentials, expires_at, refresh_owner, refresh_until, needs_login, refresh_enabled
-		FROM native_oauth_accounts WHERE id = ?`, id)
+		FROM native_oauth_accounts WHERE id = ? AND is_active = 1 AND deleted = 0`, id)
 }
 
 func AcquireOAuthRefresh(ctx context.Context, id, owner, credentials string, until int64) (bool, error) {
 	result, err := db.Exec(ctx, `UPDATE native_oauth_accounts SET refresh_owner = ?, refresh_until = ?
-		WHERE id = ? AND credentials = ? AND refresh_until <= UNIXEPOCH() AND needs_login = 0 AND refresh_enabled = 1`, owner, until, id, credentials)
+		WHERE id = ? AND credentials = ? AND refresh_until <= UNIXEPOCH() AND needs_login = 0 AND refresh_enabled = 1
+		AND is_active = 1 AND deleted = 0`, owner, until, id, credentials)
 	if err != nil {
 		return false, err
 	}

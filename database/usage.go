@@ -7,7 +7,7 @@ import (
 	"go.laravel.com/db"
 )
 
-var Migrations = []db.Migration{keysMigration, usageMigration, legacyImportMigration, providerRoutingMigration, comboRoutingMigration, oauthMigration, managedComboMigration, modelCatalogMigration, oauthOwnershipMigration}
+var Migrations = []db.Migration{keysMigration, usageMigration, legacyImportMigration, providerRoutingMigration, comboRoutingMigration, oauthMigration, managedComboMigration, modelCatalogMigration, oauthOwnershipMigration, oauthFlowMigration, oauthManagementMigration}
 
 var usageMigration = db.Migration{
 	Name: "0002_create_gateway_usage",

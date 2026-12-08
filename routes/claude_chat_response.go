@@ -8,9 +8,14 @@ import (
 	"net/http"
 )
 
-func writeClaudeChatError(w http.ResponseWriter, response *http.Response) {
+func writeClaudeOpenAIError(w http.ResponseWriter, response *http.Response) {
 	var payload struct {
-		Error struct{ Type, Message string }
+		Error struct {
+			Type, Message string
+			Details       struct {
+				Code string `json:"error_code"`
+			}
+		}
 	}
 	_ = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&payload)
 	kind, message := payload.Error.Type, payload.Error.Message
@@ -27,7 +32,11 @@ func writeClaudeChatError(w http.ResponseWriter, response *http.Response) {
 	if message == "" {
 		message = "Claude upstream returned " + response.Status
 	}
-	gatewayProtocolError(w, false, response.StatusCode, kind, kind, message)
+	code := payload.Error.Details.Code
+	if code == "" {
+		code = kind
+	}
+	gatewayProtocolError(w, false, response.StatusCode, kind, code, message)
 }
 
 type claudeContentBlock struct {

@@ -13,7 +13,7 @@ Putuskan dulu apakah daftar ini bisa diterima.
 | Claude untuk klien selain Claude Code (termasuk bot) | HTTP `429`, kecuali `IR_CLAUDE_API_KEY` diisi |
 | `/v1/responses/compact` untuk Codex | Backend Codex menjawab `404`. Pemadatan lewat `/v1/responses` (`compaction_trigger`) berjalan |
 | `/v1/images`, `/v1/audio`, `/v1/search`, `/v1/web/fetch`, `/v1/models/{kind}`, `/v1beta` | Belum ada |
-| Dashboard: tambah/ubah custom provider, CLI tools, tunnel, translator, proxy pool, media, pricing | Belum berfungsi |
+| Dashboard: tunnel, translator, media, pricing | Belum berfungsi. Halaman CLI tools, proxy pool, dan skills sudah dibuang. Custom provider sudah dipindahkan |
 | Pengaturan selain combo dan token saver (termasuk ganti password) | Ditolak dengan HTTP `400` |
 | Biaya untuk request baru | Tidak dihitung |
 | Klien yang menembak port `20128` langsung | Terputus. Go hanya mendengarkan loopback `20132` |

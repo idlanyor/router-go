@@ -32,9 +32,9 @@ func (gateway Gateway) registerDashboardOAuth(router *routing.Router) {
 	router.Get("/api/oauth/codex/start-proxy", func(*web.Request) *web.Response {
 		return web.JSON(map[string]bool{"success": false, "serverSide": false})
 	})
-	router.Get("/api/providers/{id}", readOAuthConnection)
-	router.Put("/api/providers/{id}", updateOAuthConnection)
-	router.Delete("/api/providers/{id}", removeOAuthConnection)
+	router.Get("/api/providers/{id}", byAccountType(readAPIKeyConnection, readOAuthConnection))
+	router.Put("/api/providers/{id}", byAccountType(updateAPIKeyConnection, updateOAuthConnection))
+	router.Delete("/api/providers/{id}", byAccountType(removeAPIKeyConnection, removeOAuthConnection))
 }
 
 func readOAuthConnection(r *web.Request) *web.Response {

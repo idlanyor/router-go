@@ -155,7 +155,7 @@ func TestLegacyImportIsRepeatableAndRevokesRemovedKeys(t *testing.T) {
 	}
 	for path, want := range map[string]string{
 		"/api/providers":                          `"enabledModels":["native-demo"]`,
-		"/api/provider-nodes":                     `{"id":"provider-id","type":"openai-compatible","name":"My provider","prefix":"custom","apiType":"chat"}`,
+		"/api/provider-nodes":                     `{"id":"provider-id","type":"openai-compatible","name":"My provider","prefix":"custom","apiType":"chat","baseUrl":""}`,
 		"/api/models/alias":                       `{"aliases":{"workhorse":"custom/native-demo"}}`,
 		"/api/models/custom":                      `"id":"extra"`,
 		"/api/models/disabled":                    `{"disabled":{"provider-id":["hidden"]}}`,

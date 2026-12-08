@@ -41,6 +41,7 @@ type Node struct {
 	Name    string `json:"name"`
 	Prefix  string `json:"prefix"`
 	APIType string `json:"apiType,omitempty"`
+	BaseURL string `json:"baseUrl"`
 }
 
 // ListConnections returns the imported API-key accounts plus the OAuth accounts of the given providers.
@@ -50,7 +51,8 @@ func ListConnections(ctx context.Context, oauthProviders []string) ([]Connection
 		ProviderID       string `db:"provider_id"`
 		Priority         int
 		EnabledModels    string `db:"enabled_models"`
-	}](ctx, `SELECT a.id, a.name, a.provider_id, a.priority, a.enabled_models, n.prefix
+		IsActive         bool   `db:"is_active"`
+	}](ctx, `SELECT a.id, a.name, a.provider_id, a.priority, a.enabled_models, a.is_active, n.prefix
 		FROM imported_provider_accounts a JOIN imported_provider_nodes n ON n.id = a.provider_id
 		ORDER BY a.provider_id, a.priority, a.id`)
 	if err != nil {
@@ -64,7 +66,7 @@ func ListConnections(ctx context.Context, oauthProviders []string) ([]Connection
 		}
 		connections = append(connections, Connection{
 			ID: account.ID, Provider: account.ProviderID, Name: account.Name, AuthType: "apikey",
-			Priority: account.Priority, IsActive: true,
+			Priority: account.Priority, IsActive: account.IsActive,
 			ProviderSpecificData: map[string]any{"prefix": account.Prefix, "enabledModels": models},
 		})
 	}
@@ -80,14 +82,16 @@ func ListConnections(ctx context.Context, oauthProviders []string) ([]Connection
 }
 
 func ListNodes(ctx context.Context) ([]Node, error) {
-	rows, err := db.Select[struct{ ID, Name, Prefix, Protocol string }](ctx,
-		"SELECT id, name, prefix, protocol FROM imported_provider_nodes ORDER BY id")
+	rows, err := db.Select[struct {
+		ID, Name, Prefix, Protocol string
+		BaseURL                    string `db:"base_url"`
+	}](ctx, "SELECT id, name, prefix, protocol, base_url FROM imported_provider_nodes ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
 	nodes := []Node{}
 	for _, row := range rows {
-		node := Node{ID: row.ID, Name: row.Name, Prefix: row.Prefix, Type: "openai-compatible", APIType: "chat"}
+		node := Node{ID: row.ID, Name: row.Name, Prefix: row.Prefix, BaseURL: row.BaseURL, Type: "openai-compatible", APIType: "chat"}
 		switch row.Protocol {
 		case "messages":
 			node.Type, node.APIType = "anthropic-compatible", ""

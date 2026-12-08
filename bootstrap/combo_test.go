@@ -51,7 +51,7 @@ func TestNativeComboRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(ctx, `INSERT INTO imported_provider_accounts VALUES ('account', 'native', 'Native account', ?, 'upstream-key', 1, '[]')`, upstream.URL)
+	_, err = db.Exec(ctx, `INSERT INTO imported_provider_accounts (id, provider_id, name, base_url, api_key, priority, enabled_models) VALUES ('account', 'native', 'Native account', ?, 'upstream-key', 1, '[]')`, upstream.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,7 +36,7 @@ func TestResponsesCompact(t *testing.T) {
 	if _, err := db.Unprepared(ctx, `INSERT INTO imported_provider_nodes (id, prefix, protocol) VALUES ('n', 'custom', 'chat/completions')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO imported_provider_accounts VALUES ('a', 'n', 'a', ?, 'upstream-key', 1, '[]')`, upstream.URL+"/v1"); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO imported_provider_accounts (id, provider_id, name, base_url, api_key, priority, enabled_models) VALUES ('a', 'n', 'a', ?, 'upstream-key', 1, '[]')`, upstream.URL+"/v1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.SaveOAuthAccount(ctx, database.OAuthAccountInput{

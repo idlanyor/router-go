@@ -147,33 +147,16 @@ func (p *prober) check(ctx context.Context, connection database.Connection) prob
 }
 
 func (p *prober) apiKeyStatus(ctx context.Context, connection database.Connection) (int, error) {
-	node, accounts, err := database.ImportedProvider(ctx, connection.Provider)
+	node, err := database.NodeByID(ctx, connection.Provider)
 	if err != nil {
 		return 0, err
 	}
-	index := slices.IndexFunc(accounts, func(a database.ProviderAccount) bool { return a.ID == connection.ID })
-	if index < 0 {
-		return http.StatusNotFound, nil
-	}
-	base, err := database.ProviderURL(accounts[index].BaseURL)
+	account, err := database.AccountByID(ctx, connection.ID)
 	if err != nil {
 		return 0, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base.JoinPath("models").String(), nil)
-	if err != nil {
-		return 0, err
-	}
-	request.Header.Set("Authorization", "Bearer "+accounts[index].APIKey)
-	if node.Protocol == "messages" {
-		request.Header.Set("X-API-Key", accounts[index].APIKey)
-		request.Header.Set("Anthropic-Version", "2023-06-01")
-	}
-	response, err := modelsClient.Do(request)
-	if err != nil {
-		return 0, err
-	}
-	response.Body.Close()
-	return response.StatusCode, nil
+	status, _, err := probeKey(ctx, account.BaseURL, account.APIKey, node.Type, "")
+	return status, err
 }
 
 func (p *prober) connections(ctx context.Context) ([]database.Connection, error) {

@@ -34,7 +34,7 @@ func TestModelListFollowsRoutableProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO imported_provider_accounts VALUES
+	if _, err := db.Exec(ctx, `INSERT INTO imported_provider_accounts (id, provider_id, name, base_url, api_key, priority, enabled_models) VALUES
 		('one', 'live', 'one', ?, 'upstream-key', 1, '[]'), ('two', 'fixed', 'two', ?, 'upstream-key', 1, '["chosen"]')`,
 		upstream.URL+"/v1", upstream.URL+"/v1"); err != nil {
 		t.Fatal(err)

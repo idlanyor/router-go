@@ -63,7 +63,7 @@ func ImportedProvider(ctx context.Context, prefix string) (ProviderNode, []Provi
 	}
 	accounts, err := db.Select[ProviderAccount](ctx, `
 		SELECT id, name, base_url, api_key, enabled_models FROM imported_provider_accounts
-		WHERE provider_id = ? ORDER BY priority, id`, node.ID)
+		WHERE provider_id = ? AND is_active = 1 ORDER BY priority, id`, node.ID)
 	return node, accounts, err
 }
 
@@ -78,8 +78,9 @@ func ProviderURL(raw string) (*url.URL, error) {
 
 func importProviderRouting(ctx context.Context, source *sql.Tx, counts *ImportCounts) error {
 	if _, err := db.Unprepared(ctx, `
-		DELETE FROM imported_provider_accounts;
-		DELETE FROM imported_provider_nodes;
+		DELETE FROM imported_provider_accounts WHERE legacy_imported = 1;
+		DELETE FROM imported_provider_nodes WHERE legacy_imported = 1
+			AND id NOT IN (SELECT provider_id FROM imported_provider_accounts);
 		DELETE FROM imported_model_aliases;
 	`); err != nil {
 		return err
@@ -122,18 +123,21 @@ func importProviderNodes(ctx context.Context, source *sql.Tx) error {
 	rows, err := source.QueryContext(ctx, `
 		SELECT id, COALESCE(name, ''), COALESCE(json_extract(data, '$.prefix'), ''),
 			CASE WHEN type='anthropic-compatible' THEN 'messages' WHEN type='custom-embedding' THEN 'embeddings'
-				WHEN json_extract(data, '$.apiType')='responses' THEN 'responses' ELSE 'chat/completions' END
+				WHEN json_extract(data, '$.apiType')='responses' THEN 'responses' ELSE 'chat/completions' END,
+			COALESCE(json_extract(data, '$.baseUrl'), '')
 		FROM providerNodes WHERE type IN ('openai-compatible', 'anthropic-compatible', 'custom-embedding')`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, name, prefix, protocol string
-		if err := rows.Scan(&id, &name, &prefix, &protocol); err != nil {
+		var id, name, prefix, protocol, base string
+		if err := rows.Scan(&id, &name, &prefix, &protocol, &base); err != nil {
 			return err
 		}
-		if _, err := db.Exec(ctx, "INSERT INTO imported_provider_nodes (id, name, prefix, protocol) VALUES (?, ?, ?, ?)", id, name, prefix, protocol); err != nil {
+		if _, err := db.Exec(ctx, `INSERT INTO imported_provider_nodes (id, name, prefix, protocol, base_url) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET name = excluded.name, prefix = excluded.prefix,
+				protocol = excluded.protocol, base_url = excluded.base_url`, id, name, prefix, protocol, base); err != nil {
 			return err
 		}
 	}

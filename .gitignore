@@ -1,0 +1,6 @@
+/storage/
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*

@@ -69,6 +69,7 @@ export default function RequestLogger() {
                   <th className="px-3 py-2 border-r border-border">DateTime</th>
                   <th className="px-3 py-2 border-r border-border">Model</th>
                   <th className="px-3 py-2 border-r border-border">Provider</th>
+                  <th className="px-3 py-2 border-r border-border">API Key</th>
                   <th className="px-3 py-2 border-r border-border">Account</th>
                   <th className="px-3 py-2 border-r border-border">In</th>
                   <th className="px-3 py-2 border-r border-border">Out</th>
@@ -81,6 +82,7 @@ export default function RequestLogger() {
                   if (parts.length < 7) return null;
 
                   const status = parts[6];
+                  const apiKey = parts[7] || "-";
                   const isPending = status.includes("PENDING");
                   const isFailed = status.includes("FAILED");
                   const isSuccess = status.includes("OK");
@@ -94,6 +96,7 @@ export default function RequestLogger() {
                           {parts[2]}
                         </span>
                       </td>
+                      <td className="px-3 py-1.5 border-r border-border truncate max-w-[180px]" title={apiKey}>{apiKey}</td>
                       <td className="px-3 py-1.5 border-r border-border truncate max-w-[150px]" title={parts[3]}>{parts[3]}</td>
                       <td className="px-3 py-1.5 border-r border-border text-right text-primary">{parts[4]}</td>
                       <td className="px-3 py-1.5 border-r border-border text-right text-success">{parts[5]}</td>

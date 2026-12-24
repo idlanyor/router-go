@@ -55,7 +55,7 @@ type UsageEntry struct {
 	Endpoint    string  `json:"endpoint"`
 	ClientIP    string  `json:"clientIp" db:"client_ip"`
 	APIKeyID    string  `json:"-" db:"api_key_id"`
-	APIKeyName  string  `json:"-" db:"api_key_name"`
+	APIKeyName  string  `json:"apiKeyName" db:"api_key_name"`
 	Status      string  `json:"status"`
 	DurationMS  int64   `json:"durationMs" db:"duration_ms"`
 	Cost        float64 `json:"cost"`
@@ -63,7 +63,9 @@ type UsageEntry struct {
 	AccountName string  `json:"-"`
 }
 
-const usageColumns = "id, timestamp, provider, model, endpoint, client_ip, status, duration_ms, prompt_tokens, completion_tokens, cached_tokens, cost"
+// The key's current name wins, so a renamed key shows its new name in old rows.
+const usageColumns = "id, timestamp, provider, model, endpoint, client_ip, status, duration_ms, prompt_tokens, completion_tokens, cached_tokens, cost, " +
+	"COALESCE((SELECT k.name FROM api_keys AS k WHERE k.id = gateway_usage.api_key_id), api_key_name) AS api_key_name"
 
 func RecordUsage(ctx context.Context, entry UsageEntry) error {
 	_, err := db.Exec(ctx, `INSERT INTO gateway_usage

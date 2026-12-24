@@ -167,6 +167,12 @@ export default function RequestTelemetryInspector({ recentRequests = [], activeR
                         <span>in: {formatTokens(req.promptTokens)}</span>
                         <span>•</span>
                         <span>out: {formatTokens(req.completionTokens)}</span>
+                        {req.apiKeyName && (
+                          <>
+                            <span>•</span>
+                            <span className="truncate" title="API Key">key: {req.apiKeyName}</span>
+                          </>
+                        )}
                         {req.clientIp && (
                           <>
                             <span>•</span>
@@ -237,6 +243,10 @@ export default function RequestTelemetryInspector({ recentRequests = [], activeR
                 >
                   {current.status}
                 </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-text-muted font-medium">API Key:</span>
+                <span className="font-mono font-bold text-text-main">{current.apiKeyName || selectedReq?.apiKeyName || "-"}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-text-muted font-medium">Source IP:</span>

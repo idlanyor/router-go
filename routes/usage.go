@@ -192,9 +192,13 @@ func usageLogs(r *web.Request) *web.Response {
 	for _, row := range rows {
 		at, _ := time.Parse(usageTimestamp, row.Timestamp)
 		model := strings.ReplaceAll(row.Model, "|", " ")
-		logs = append(logs, fmt.Sprintf("%s | %s | %s | - | %d | %d | %s",
+		key := strings.ReplaceAll(row.APIKeyName, "|", " ")
+		if key == "" {
+			key = "-"
+		}
+		logs = append(logs, fmt.Sprintf("%s | %s | %s | - | %d | %d | %s | %s",
 			at.Format("02-01-2006 15:04:05"), model, strings.ToUpper(row.Provider),
-			row.PromptTokens, row.CompletionTokens, strings.ToUpper(row.Status)))
+			row.PromptTokens, row.CompletionTokens, strings.ToUpper(row.Status), key))
 	}
 	return web.JSON(logs)
 }

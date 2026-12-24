@@ -124,7 +124,7 @@ func TestGatewayUsage(t *testing.T) {
 	logs := request(http.MethodGet, "/api/usage/request-logs?limit=1", "", peer, session)
 	var lines []string
 	if logs.Code != http.StatusOK || json.Unmarshal(logs.Body.Bytes(), &lines) != nil || len(lines) != 1 ||
-		!strings.HasSuffix(lines[0], " | FAILED") {
+		!strings.HasSuffix(lines[0], " | FAILED | Usage Key") {
 		t.Fatalf("logs: %d %s", logs.Code, logs.Body)
 	}
 	details := request(http.MethodGet, "/api/usage/request-details?status=success&provider=openai-compatible&pageSize=1", "", peer, session)
@@ -134,7 +134,8 @@ func TestGatewayUsage(t *testing.T) {
 	}
 	detail := request(http.MethodGet, fmt.Sprintf("/api/usage/request-details/%d", got.Recent[1].ID), "", peer, session)
 	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"status":"success"`) ||
-		!strings.Contains(detail.Body.String(), `"clientIp":"203.0.113.3"`) {
+		!strings.Contains(detail.Body.String(), `"clientIp":"203.0.113.3"`) ||
+		!strings.Contains(detail.Body.String(), `"apiKeyName":"Usage Key"`) {
 		t.Fatalf("detail: %d %s", detail.Code, detail.Body)
 	}
 	providers := request(http.MethodGet, "/api/usage/providers", "", peer, session)

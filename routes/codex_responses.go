@@ -31,12 +31,17 @@ func codexUpstreamModel(model string) string {
 	return strings.TrimSuffix(model, "-review")
 }
 
+// decodeNumbers keeps large numbers exact.
+func decodeNumbers(data []byte, value any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode(value)
+}
+
 // normalizeCodexResponses returns the adjusted request and whether it uses Responses Lite.
 func normalizeCodexResponses(body []byte) ([]byte, bool, error) {
 	var request map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.UseNumber()
-	if decoder.Decode(&request) != nil || request == nil {
+	if decodeNumbers(body, &request) != nil || request == nil {
 		return nil, false, &chatTranslationInputError{"Invalid Responses request"}
 	}
 	name, _ := request["model"].(string)
@@ -75,6 +80,7 @@ func normalizeCodexResponses(body []byte) ([]byte, bool, error) {
 		}
 		if item["type"] == "additional_tools" {
 			hasPrefix = true
+			stripCodexTools(item["tools"])
 		}
 		if item["role"] == "system" && (item["type"] == nil || item["type"] == "message") {
 			item["role"] = "developer"
@@ -96,6 +102,7 @@ func normalizeCodexResponses(body []byte) ([]byte, bool, error) {
 				tools[i] = function
 			}
 		}
+		stripCodexTools(tools)
 	}
 	instructions, _ := request["instructions"].(string)
 	if strings.TrimSpace(instructions) == "" {
@@ -108,7 +115,12 @@ func normalizeCodexResponses(body []byte) ([]byte, bool, error) {
 		if lite {
 			fallback = "medium"
 		}
-		reasoning = map[string]any{"effort": cmpEffort(effort, modelEffort, fallback)}
+		reasoning = map[string]any{"effort": cmpEffort(codexEffort(model, cmpEffort(effort, modelEffort)), fallback)}
+	} else if effort, _ := reasoning["effort"].(string); effort == codexPersistent {
+		delete(reasoning, "effort")
+		if effort = codexEffort(model, effort); effort != "" {
+			reasoning["effort"] = effort
+		}
 	}
 	if lite {
 		if effort := reasoning["effort"]; effort == "none" || effort == "minimal" {

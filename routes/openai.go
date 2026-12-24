@@ -224,7 +224,7 @@ func callModelRoutes(client *http.Client, r *http.Request, routes []modelRoute, 
 		if route.bridge {
 			var options struct{ Stream bool }
 			_ = json.Unmarshal(body, &options)
-			bridged = &bridge{path: path, stream: options.Stream, custom: map[string]bool{}}
+			bridged = &bridge{path: path, stream: options.Stream, custom: map[string]bool{}, names: map[string]toolName{}}
 			var err error
 			upstreamBody, err = bridged.request(upstreamBody)
 			if err != nil {
@@ -304,7 +304,10 @@ func callModelRoutes(client *http.Client, r *http.Request, routes []modelRoute, 
 					response, err = callUpstream(client, upstreamRequest, candidate.Upstream, upstreamPath, upstreamBody, upstreamAnthropic, codexLite, candidate.accountID, renewed)
 				}
 			}
-			if err != nil || !canTryNextAccount(response.StatusCode) || last {
+			// Codex can accept a request and then report overload in the stream. Holding the
+			// first events is only worthwhile while another route remains.
+			overloaded := err == nil && !last && route.provider == "codex" && holdCodexHandshake(response)
+			if err != nil || last || !overloaded && !canTryNextAccount(response.StatusCode) {
 				if err == nil && route.provider == "codex" && path == "/responses" {
 					var options struct{ Stream bool }
 					_ = json.Unmarshal(body, &options)

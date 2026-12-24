@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 )
 
@@ -12,6 +13,14 @@ type claudeTurn struct {
 	Role    string           `json:"role"`
 	Content []map[string]any `json:"content"`
 }
+
+// Chat clients routinely send options that newer Claude models answer with a 400.
+var (
+	// Claude 4.7 and later take no sampling parameters.
+	reClaudeFixedSampling = regexp.MustCompile(`claude-[a-z]+-(4-[7-9]|[5-9])(-|$)`)
+	// These models cannot be forced to call a tool.
+	reClaudeNoForcedTool = regexp.MustCompile(`claude-((opus|sonnet)-5-[56]|(fable|mythos)-5-[12])(-|$)`)
+)
 
 func translateClaudeChatRequest(body []byte) ([]byte, error) {
 	var chat struct {
@@ -50,10 +59,11 @@ func translateClaudeChatRequest(body []byte) ([]byte, error) {
 	if len(system) != 0 {
 		result["system"] = system
 	}
-	if chat.Temperature != nil {
+	sampling := !reClaudeFixedSampling.MatchString(chat.Model)
+	if chat.Temperature != nil && sampling {
 		result["temperature"] = *chat.Temperature
 	}
-	if chat.TopP != nil {
+	if chat.TopP != nil && sampling {
 		result["top_p"] = *chat.TopP
 	}
 	if len(chat.Stop) != 0 && !bytes.Equal(chat.Stop, []byte("null")) {
@@ -92,6 +102,10 @@ func translateClaudeChatRequest(body []byte) ([]byte, error) {
 		choice, err := claudeToolChoice(chat.ToolChoice, chat.ParallelToolCalls)
 		if err != nil {
 			return nil, &chatTranslationInputError{err.Error()}
+		}
+		if reClaudeNoForcedTool.MatchString(chat.Model) && (choice["type"] == "any" || choice["type"] == "tool") {
+			choice["type"] = "auto"
+			delete(choice, "name")
 		}
 		if choice != nil {
 			result["tool_choice"] = choice

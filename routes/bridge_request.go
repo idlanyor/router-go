@@ -5,7 +5,10 @@ package routes
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -13,6 +16,29 @@ type bridge struct {
 	path   string // the client's API: "/messages" or "/responses"
 	stream bool
 	custom map[string]bool // Responses freeform tools, which Chat can only express as functions
+	names  map[string]toolName
+}
+
+// toolName is a Responses tool that belongs to a namespace, which Chat has no way to express.
+type toolName struct{ namespace, name string }
+
+var reToolNameChar = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
+// flatName gives a namespaced tool one name that is stable across turns and fits every provider's limit.
+func flatName(namespace, name string) string {
+	if namespace == "" {
+		return name
+	}
+	label := reToolNameChar.ReplaceAllString(name, "_")
+	sum := sha256.Sum256([]byte(namespace + "\x00" + name))
+	return fmt.Sprintf("ns_%s_%x", label[:min(len(label), 28)], sum[:12])
+}
+
+type responsesTool struct {
+	Type, Name, Description string
+	Parameters              json.RawMessage
+	Strict                  *bool
+	Tools                   []responsesTool // members of a namespace
 }
 
 func canBridge(path string) bool { return path == "/messages" || path == "/responses" }
@@ -235,11 +261,7 @@ func (b *bridge) fromResponses(body []byte) (map[string]any, error) {
 		Reasoning           struct{ Effort string }
 		ToolChoice          json.RawMessage `json:"tool_choice"`
 		PreviousResponseID  string          `json:"previous_response_id"`
-		Tools               []struct {
-			Type, Name, Description string
-			Parameters              json.RawMessage
-			Strict                  *bool
-		}
+		Tools               []responsesTool
 	}
 	if json.Unmarshal(body, &request) != nil {
 		return nil, &chatTranslationInputError{"Invalid Responses request"}
@@ -248,10 +270,11 @@ func (b *bridge) fromResponses(body []byte) (map[string]any, error) {
 		return nil, &chatTranslationInputError{"previous_response_id is unavailable on this model; send the full input"}
 	}
 	type item struct {
-		Type, Role, Name, Arguments string
-		CallID                      string `json:"call_id"`
-		Content, Output             json.RawMessage
-		Input                       string
+		Type, Role, Name, Namespace, Arguments string
+		CallID                                 string `json:"call_id"`
+		Content, Output                        json.RawMessage
+		Input                                  string
+		Tools                                  []responsesTool
 	}
 	var items []item
 	var prompt string
@@ -305,10 +328,10 @@ func (b *bridge) fromResponses(body []byte) (map[string]any, error) {
 				messages = append(messages, map[string]any{"role": entry.Role, "content": chatContent(parts)})
 			}
 		case "function_call":
-			addCall(functionCall(entry.CallID, entry.Name, entry.Arguments))
+			addCall(functionCall(entry.CallID, flatName(entry.Namespace, entry.Name), entry.Arguments))
 		case "custom_tool_call":
 			arguments, _ := json.Marshal(map[string]string{"input": entry.Input})
-			addCall(functionCall(entry.CallID, entry.Name, string(arguments)))
+			addCall(functionCall(entry.CallID, flatName(entry.Namespace, entry.Name), string(arguments)))
 		case "function_call_output", "custom_tool_call_output":
 			var output string
 			if json.Unmarshal(entry.Output, &output) != nil {
@@ -319,6 +342,8 @@ func (b *bridge) fromResponses(body []byte) (map[string]any, error) {
 				output = joinedText(list)
 			}
 			messages = append(messages, map[string]any{"role": "tool", "tool_call_id": entry.CallID, "content": output})
+		case "additional_tools":
+			request.Tools = append(request.Tools, entry.Tools...)
 		case "reasoning":
 		default:
 			return nil, &chatTranslationInputError{"Unsupported input item: " + entry.Type}
@@ -338,11 +363,16 @@ func (b *bridge) fromResponses(body []byte) (map[string]any, error) {
 		chat["reasoning_effort"] = request.Reasoning.Effort
 	}
 	var tools []map[string]any
-	for _, tool := range request.Tools {
-		function := map[string]any{"name": tool.Name, "description": tool.Description}
+	seen := map[string]bool{}
+	addTool := func(namespace string, tool responsesTool) {
+		name := flatName(namespace, tool.Name)
+		if seen[name] {
+			return
+		}
+		function := map[string]any{"name": name, "description": tool.Description}
 		switch {
 		case tool.Type == "custom" && tool.Name != "":
-			b.custom[tool.Name] = true
+			b.custom[name] = true
 			function["parameters"] = json.RawMessage(`{"type":"object","properties":{"input":{"type":"string","description":"Raw freeform input for this custom tool"}},"required":["input"]}`)
 		case tool.Type == "function" && tool.Name != "":
 			if len(tool.Parameters) != 0 {
@@ -353,18 +383,32 @@ func (b *bridge) fromResponses(body []byte) (map[string]any, error) {
 			}
 		default:
 			// Hosted tools run only on OpenAI.
-			continue
+			return
+		}
+		seen[name] = true
+		if namespace != "" {
+			b.names[name] = toolName{namespace, tool.Name}
 		}
 		tools = append(tools, map[string]any{"type": "function", "function": function})
+	}
+	for _, tool := range request.Tools {
+		if tool.Type != "namespace" {
+			addTool("", tool)
+			continue
+		}
+		for _, member := range tool.Tools {
+			member.Description = strings.TrimSpace(tool.Description + "\n\n" + member.Description)
+			addTool(tool.Name, member)
+		}
 	}
 	if len(tools) != 0 {
 		chat["tools"] = tools
 		var choice string
-		var named struct{ Type, Name string }
+		var named struct{ Type, Name, Namespace string }
 		if json.Unmarshal(request.ToolChoice, &choice) == nil && choice != "" {
 			chat["tool_choice"] = choice
 		} else if json.Unmarshal(request.ToolChoice, &named) == nil && named.Name != "" {
-			chat["tool_choice"] = map[string]any{"type": "function", "function": map[string]string{"name": named.Name}}
+			chat["tool_choice"] = map[string]any{"type": "function", "function": map[string]string{"name": flatName(named.Namespace, named.Name)}}
 		}
 		if request.ParallelToolCalls != nil {
 			chat["parallel_tool_calls"] = *request.ParallelToolCalls

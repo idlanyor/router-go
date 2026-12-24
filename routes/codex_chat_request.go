@@ -63,10 +63,7 @@ func translateCodexChatRequest(body []byte) ([]byte, error) {
 		"model": model, "input": input, "stream": true, "store": false,
 		"instructions": codexInstructions,
 	}
-	effort := chat.Reasoning
-	if effort == "" {
-		effort = modelEffort
-	}
+	effort := codexEffort(model, cmpEffort(chat.Reasoning, modelEffort))
 	if effort == "" {
 		effort = "low"
 		if lite {
@@ -96,7 +93,11 @@ func translateCodexChatRequest(body []byte) ([]byte, error) {
 				tool["description"] = item.Function.Description
 			}
 			if len(item.Function.Parameters) != 0 {
-				tool["parameters"] = item.Function.Parameters
+				parameters, err := codexParameters(item.Function.Parameters)
+				if err != nil {
+					return nil, &chatTranslationInputError{"Invalid function parameters"}
+				}
+				tool["parameters"] = parameters
 			}
 			if item.Function.Strict != nil {
 				tool["strict"] = *item.Function.Strict
@@ -142,7 +143,7 @@ func translateCodexChatRequest(body []byte) ([]byte, error) {
 }
 
 func codexModelEffort(model string) (string, string) {
-	for _, effort := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"} {
+	for _, effort := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", codexPersistent} {
 		for _, suffix := range []string{"(" + effort + ")", "-" + effort} {
 			if base, ok := strings.CutSuffix(model, suffix); ok {
 				return strings.TrimSuffix(base, "[1m]"), effort
@@ -152,8 +153,22 @@ func codexModelEffort(model string) (string, string) {
 	return model, ""
 }
 
+const codexPersistent = "persistent"
+
+// codexEffort maps "persistent", which Codex spells "disabled" and only GPT-6.3 Astra has.
+func codexEffort(model, effort string) string {
+	switch {
+	case effort != codexPersistent:
+		return effort
+	case model == "gpt-6.3-astra":
+		return "disabled"
+	default:
+		return ""
+	}
+}
+
 func isCodexLite(model string) bool {
-	return slices.Contains([]string{"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"}, model)
+	return slices.Contains([]string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"}, model)
 }
 
 func codexInput(messages []chatMessage) ([]map[string]any, error) {

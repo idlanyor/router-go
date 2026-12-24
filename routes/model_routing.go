@@ -154,6 +154,6 @@ func rewriteUpstreamModel(body []byte, model string) ([]byte, error) {
 }
 
 func canTryNextAccount(status int) bool {
-	return status == http.StatusUnauthorized || status == http.StatusForbidden ||
+	return status == http.StatusUnauthorized || status == http.StatusPaymentRequired || status == http.StatusForbidden ||
 		status == http.StatusTooManyRequests || status >= 500
 }

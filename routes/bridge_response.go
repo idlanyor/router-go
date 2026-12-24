@@ -150,7 +150,7 @@ func (b *bridge) serve(w http.ResponseWriter, body io.Reader, model string) (dat
 	if b.path == "/messages" {
 		writer = &messagesWriter{model: model, id: "msg_" + uuid.NewString()}
 	} else {
-		writer = &responsesWriter{model: model, id: "resp_" + uuid.NewString(), custom: b.custom, created: time.Now().Unix()}
+		writer = &responsesWriter{model: model, id: "resp_" + uuid.NewString(), custom: b.custom, names: b.names, created: time.Now().Unix()}
 	}
 	ignore := func(string) error { return nil }
 	if !b.stream {
@@ -309,6 +309,7 @@ func (m *messagesWriter) result(reply *chatReply) map[string]any {
 type responsesWriter struct {
 	model, id string
 	custom    map[string]bool
+	names     map[string]toolName
 	created   int64
 	send      func(string, map[string]any)
 	sequence  int
@@ -354,6 +355,9 @@ func (r *responsesWriter) text(text string) {
 func (r *responsesWriter) toolItem(tool *codexToolCall) (map[string]any, string, string) {
 	arguments := defaultToolArguments(tool.args.String())
 	item := map[string]any{"id": "fc_" + strings.TrimPrefix(tool.id, "call_"), "call_id": tool.id, "name": tool.name, "status": "completed"}
+	if original, ok := r.names[tool.name]; ok {
+		item["name"], item["namespace"] = original.name, original.namespace
+	}
 	if !r.custom[tool.name] {
 		item["type"], item["arguments"] = "function_call", arguments
 		return item, "arguments", arguments

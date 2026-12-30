@@ -114,9 +114,10 @@ func TestFormatBridges(t *testing.T) {
 		`"type":"tool_use"`, `"partial_json":"{\"path\":\"a\"}"`, `"stop_reason":"tool_use"`, `"cache_read_input_tokens":4`, "event: message_stop")
 
 	whole := call("/v1/responses", `{"model":"custom/m","instructions":"be brief","tools":[{"type":"custom","name":"patch"},{"type":"web_search"}],
-		"input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]},
+		"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"be kind"}]},
+			{"role":"user","content":[{"type":"input_text","text":"hi"}]},
 			{"type":"function_call","call_id":"c0","name":"read","arguments":"{}"},{"type":"function_call_output","call_id":"c0","output":"ok"}]}`, http.StatusOK)
-	expect("responses request", sent, `"role":"system"`, `"tool_calls"`, `"role":"tool"`, `"name":"patch"`)
+	expect("responses request", sent, `"role":"system"`, `"content":"be kind","role":"system"`, `"tool_calls"`, `"role":"tool"`, `"name":"patch"`)
 	var result struct {
 		Status string
 		Output []struct{ Type, Input, Name string }

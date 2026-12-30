@@ -324,6 +324,10 @@ func (b *bridge) fromResponses(body []byte) (map[string]any, error) {
 					}
 				}
 			}
+			// Many Chat Completions providers reject the developer role.
+			if entry.Role == "developer" {
+				entry.Role = "system"
+			}
 			if len(parts) != 0 {
 				messages = append(messages, map[string]any{"role": entry.Role, "content": chatContent(parts)})
 			}

@@ -4,6 +4,7 @@ import { ThemeProvider } from "@/shared/components/ThemeProvider";
 import { RuntimeI18nProvider } from "@/i18n/RuntimeI18nProvider";
 import { DashboardLayout } from "@/shared/components";
 import LoginPage from "@/pages/login/LoginPage";
+import PublicQuotaPage from "@/pages/quota/PublicQuotaPage";
 import CallbackPage from "@/pages/callback/CallbackPage";
 import EndpointPage from "@/pages/dashboard/endpoint/EndpointPage";
 import ProvidersPage from "@/pages/dashboard/providers/ProvidersPage";
@@ -95,6 +96,8 @@ export function App() {
             <Routes>
               {/* Login */}
               <Route path="/login" element={<LoginPage />} />
+              {/* Quota without a login; the API behind it leaves out account names */}
+              <Route path="/quota" element={<PublicQuotaPage />} />
               {/* OAuth popup redirect target: relays code/state back to the opener */}
               <Route path="/callback" element={<CallbackPage />} />
 

@@ -33,16 +33,21 @@ type quotaService struct {
 	client  *http.Client
 	mu      sync.Mutex
 	cache   map[string]quotaEntry
+
+	// publicMu lets one public visitor at a time read upstream, and guards publicTried.
+	publicMu    sync.Mutex
+	publicTried map[string]time.Time
 }
 
-func (gateway Gateway) registerQuota(router *routing.Router) {
+func (gateway Gateway) registerQuota(public, router *routing.Router) {
 	service := &quotaService{
-		gateway: gateway, cache: map[string]quotaEntry{},
+		gateway: gateway, cache: map[string]quotaEntry{}, publicTried: map[string]time.Time{},
 		client: &http.Client{
 			Timeout:       15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+	public.Get("/api/public/quota", service.publicQuota)
 	router.Get("/api/providers/client", gateway.quotaConnections)
 	router.Get("/api/usage/{connection}", service.usage)
 	// A named segment keeps /api/usage/request-details/{id} the more specific route.
@@ -154,13 +159,11 @@ func (s *quotaService) usage(r *web.Request) *web.Response {
 	if !ok {
 		return dashboardError(http.StatusNotFound, "Connection not found")
 	}
-	s.mu.Lock()
-	cached, found := s.cache[id]
-	s.mu.Unlock()
+	cached, found := s.cached(id)
 	if found && r.URL.Query().Get("force") != "1" && time.Since(cached.at) < quotaCacheTime {
 		return web.JSON(cached.result)
 	}
-	data, status, err := s.get(r.Context(), id, name, provider, "usage")
+	entry, status, err := s.read(r.Context(), id, name, provider)
 	if err != nil || status != http.StatusOK {
 		// Prefer the last good reading over a passing failure.
 		if found {
@@ -173,16 +176,32 @@ func (s *quotaService) usage(r *web.Request) *web.Response {
 		}
 		return web.JSON(map[string]string{"message": label + " connected. Usage is unavailable (" + reason + ")."})
 	}
-	var result map[string]any
+	return web.JSON(entry.result)
+}
+
+func (s *quotaService) cached(id string) (quotaEntry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, found := s.cache[id]
+	return entry, found
+}
+
+// read fetches an account's quota upstream and caches it when that succeeds.
+func (s *quotaService) read(ctx context.Context, id, name string, provider *OAuthProvider) (quotaEntry, int, error) {
+	data, status, err := s.get(ctx, id, name, provider, "usage")
+	if err != nil || status != http.StatusOK {
+		return quotaEntry{}, status, err
+	}
+	entry := quotaEntry{at: time.Now()}
 	if name == "claude" {
-		result = claudeQuota(data)
+		entry.result = claudeQuota(data)
 	} else {
-		result = codexQuota(data)
+		entry.result = codexQuota(data)
 	}
 	s.mu.Lock()
-	s.cache[id] = quotaEntry{result, time.Now()}
+	s.cache[id] = entry
 	s.mu.Unlock()
-	return web.JSON(result)
+	return entry, status, nil
 }
 
 func (s *quotaService) resetCredits(r *web.Request) *web.Response {

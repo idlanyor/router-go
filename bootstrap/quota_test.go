@@ -123,3 +123,75 @@ func TestQuotaPage(t *testing.T) {
 	}
 	call(http.MethodPatch, "/api/settings", `{"quotaVisibility":"x"}`, http.StatusBadRequest)
 }
+
+func TestPublicQuota(t *testing.T) {
+	var reads atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		if r.URL.Path != "/wham/usage" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		fmt.Fprint(w, `{"plan_type":"team","rate_limit":{"primary_window":{"used_percent":30,"reset_at":1796717936},"secondary_window":{"used_percent":40}}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	app := testApp(t, map[string]string{
+		"IR_DASHBOARD_PASSWORD":   "dashboard-secret",
+		"IR_CODEX_OAUTH_BASE_URL": upstream.URL + "/codex", "IR_CODEX_OAUTH_TOKEN_URL": upstream.URL + "/token",
+		"IR_CODEX_OAUTH_CLIENT_ID": "dummy", "IR_CLAUDE_OAUTH_BASE_URL": upstream.URL + "/v1",
+		"IR_CLAUDE_OAUTH_TOKEN_URL": upstream.URL + "/token", "IR_CLAUDE_OAUTH_CLIENT_ID": "dummy",
+	})
+	ctx := app.Context(t.Context())
+	for priority, id := range []string{"codex-secret-id", "claude-secret-id", "codex-paused-id"} {
+		provider, _, _ := strings.Cut(id, "-")
+		if err := database.SaveOAuthAccount(ctx, database.OAuthAccountInput{
+			ID: id, Provider: provider, Name: "owner@example.com", Priority: priority, ExpiresAt: time.Now().Add(time.Hour),
+			OAuthCredentials: database.OAuthCredentials{AccessToken: "access", RefreshToken: "refresh"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paused := false
+	if _, err := database.UpdateOAuthConnection(ctx, "codex-paused-id", database.OAuthAccountUpdate{IsActive: &paused}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.UpdateSettings(ctx, map[string]json.RawMessage{
+		"quotaVisibility": json.RawMessage(`{"codex":{"hidden":["Weekly"]}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The second visit, even a forced one, must not reach upstream, including for the failed account.
+	for range 2 {
+		recorder := httptest.NewRecorder()
+		app.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://router.test/api/public/quota?force=1", nil))
+		body := recorder.Body.String()
+		var page struct {
+			Accounts []struct {
+				Provider, Label string
+				CheckedAt       *string
+				Limits          []struct {
+					Name      string
+					Remaining float64
+				}
+			}
+		}
+		if recorder.Code != http.StatusOK || json.Unmarshal([]byte(body), &page) != nil || len(page.Accounts) != 2 {
+			t.Fatalf("public quota: %d %s", recorder.Code, body)
+		}
+		codex, claude := page.Accounts[0], page.Accounts[1]
+		if codex.Label != "Codex 1" || codex.CheckedAt == nil || len(codex.Limits) != 1 || codex.Limits[0].Name != "5h" || codex.Limits[0].Remaining != 70 {
+			t.Fatalf("codex: %s", body)
+		}
+		if claude.Label != "Claude 1" || claude.CheckedAt != nil || len(claude.Limits) != 0 {
+			t.Fatalf("claude: %s", body)
+		}
+		for _, private := range []string{"example.com", "secret", "access", "team"} {
+			if strings.Contains(body, private) {
+				t.Fatalf("public quota exposes %q: %s", private, body)
+			}
+		}
+	}
+	if reads.Load() != 2 {
+		t.Fatalf("expected one upstream read per account, got %d", reads.Load())
+	}
+}

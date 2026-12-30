@@ -1389,5 +1389,15 @@
   "⚠️ Risk Notice: This provider uses a subscription/OAuth session not officially licensed for proxy/router use. Account may be restricted or banned. Use at your own risk.": "⚠️ Pemberitahuan Risiko: Penyedia ini menggunakan sesi langganan/OAuth yang tidak dilisensikan secara resmi untuk penggunaan proxy/router. Akun mungkin dibatasi atau diblokir. Gunakan dengan risiko Anda sendiri.",
   "✓ Confirm Add": "✓ Konfirmasi Tambah",
   "📝 Configure providers in dashboard or use environment variables": "📝 Konfigurasi penyedia di dasbor atau gunakan variabel lingkungan",
-  "🔐 OAuth required. Add now and authenticate after Apply; tool list will be discovered after first connect.": "🔐 OAuth diperlukan. Tambah sekarang dan autentikasi setelah Terapkan; daftar alat akan ditemukan setelah koneksi pertama."
+  "🔐 OAuth required. Add now and authenticate after Apply; tool list will be discovered after first connect.": "🔐 OAuth diperlukan. Tambah sekarang dan autentikasi setelah Terapkan; daftar alat akan ditemukan setelah koneksi pertama.",
+  "Quota": "Kuota",
+  "Remaining limits per account": "Sisa kuota per akun",
+  "left": "tersisa",
+  "Resets in": "Reset dalam",
+  "Checked at": "Dicek pada",
+  "No limits to show.": "Tidak ada batas kuota untuk ditampilkan.",
+  "Quota is unavailable right now.": "Kuota sedang tidak tersedia.",
+  "No active accounts.": "Tidak ada akun aktif.",
+  "Could not load the latest quota. Retrying every minute.": "Kuota terbaru gagal dimuat. Dicoba lagi setiap menit.",
+  "Open public page": "Buka halaman publik"
 }
